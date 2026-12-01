@@ -6,17 +6,23 @@ build-backend = "setuptools.build_meta"
 name = "game-automation-api"
 version = "0.1.0"
 description = "FastAPI backend for the Game Automation System"
-requires-python = ">=3.12"
+requires-python = ">=3.12,<3.13"
 dependencies = [
     "fastapi>=0.115,<1.0",
     "uvicorn[standard]>=0.32,<1.0",
     "sqlalchemy[asyncio]>=2.0,<3.0",
-    "aiosqlite>=0.20,<1.0",
+    "aiomysql>=0.2,<1.0",
+    "cryptography>=42.0",
+    "python-dotenv>=1.0",
     "alembic>=1.14,<2.0",
+    "playwright>=1.64.0",
+    "Pillow>=11.0,<13.0",
+    "rapidocr-onnxruntime>=1.4.4,<2.0",
 ]
 
 [project.optional-dependencies]
 dev = [
+    "aiosqlite>=0.20,<1.0",
     "pytest>=8.0",
     "httpx>=0.28",
     "ruff>=0.8",
@@ -24,6 +30,9 @@ dev = [
 
 [tool.setuptools]
 packages = ["app"]
+
+[tool.setuptools.package-data]
+app = ["static/*.js"]
 
 [tool.ruff]
 line-length = 88

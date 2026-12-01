@@ -1,3 +1,5 @@
+"""Alembic environment configured from the application database settings."""
+
 import asyncio
 from logging.config import fileConfig
 
@@ -11,7 +13,11 @@ from app.config import DATABASE_URL
 from app.db import Base
 
 config = context.config
-config.set_main_option("sqlalchemy.url", DATABASE_URL)
+config.set_main_option("sqlalchemy.url", DATABASE_URL.replace("%", "%%"))
+
+# SQLite needs batch mode to emulate ALTER TABLE. MySQL supports ALTER
+# directly, so only enable it for the SQLite database used by tests.
+_RENDER_AS_BATCH = DATABASE_URL.startswith("sqlite")
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
@@ -25,7 +31,7 @@ def run_migrations_offline() -> None:
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
-        render_as_batch=True,
+        render_as_batch=_RENDER_AS_BATCH,
     )
 
     with context.begin_transaction():
@@ -36,7 +42,7 @@ def do_run_migrations(connection: Connection) -> None:
     context.configure(
         connection=connection,
         target_metadata=target_metadata,
-        render_as_batch=True,
+        render_as_batch=_RENDER_AS_BATCH,
     )
 
     with context.begin_transaction():
