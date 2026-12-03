@@ -1,9 +1,20 @@
 """Network capture session routes."""
 
+import asyncio
+import time
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    HTTPException,
+    Response,
+    WebSocket,
+    WebSocketDisconnect,
+    status,
+)
 from fastapi.responses import FileResponse
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.background import BackgroundTask
 
@@ -91,6 +102,101 @@ async def get_network_capture_preview(session_id: str) -> Response:
         media_type="image/jpeg",
         headers={"Cache-Control": "no-store"},
     )
+
+
+@router.websocket("/{session_id}/stream")
+async def stream_network_capture(
+    websocket: WebSocket, session_id: str
+) -> None:
+    """Stream live preview frames and receive game input over one connection."""
+    await websocket.accept()
+    try:
+        session = manager.get_live_session(session_id)
+    except HTTPException as exc:
+        await websocket.close(
+            code=4404 if exc.status_code == status.HTTP_404_NOT_FOUND else 4409,
+            reason=str(exc.detail)[:123],
+        )
+        return
+
+    receive_task = asyncio.create_task(websocket.receive_json())
+    last_frame: bytes | None = None
+    last_touch = time.monotonic()
+    try:
+        while session.status in {"starting", "running"}:
+            frame = session.preview_image
+            if frame is not None and frame != last_frame:
+                await websocket.send_bytes(frame)
+                last_frame = frame
+
+            now = time.monotonic()
+            if now - last_touch >= 30:
+                try:
+                    session = manager.get_live_session(session_id)
+                except HTTPException as exc:
+                    await websocket.send_json(
+                        {"type": "error", "error": str(exc.detail)}
+                    )
+                    await websocket.close(code=4409, reason=str(exc.detail)[:123])
+                    return
+                last_touch = now
+
+            done, _ = await asyncio.wait({receive_task}, timeout=0.05)
+            if not done:
+                continue
+
+            try:
+                message = receive_task.result()
+            except WebSocketDisconnect:
+                return
+            except ValueError as exc:
+                await websocket.send_json(
+                    {"type": "error", "error": f"Invalid message: {exc}"}
+                )
+            else:
+                input_id = message.get("id") if isinstance(message, dict) else None
+                try:
+                    if (
+                        not isinstance(message, dict)
+                        or message.get("type") != "input"
+                    ):
+                        raise ValueError("Expected an input message.")
+                    payload = ScreenshotCaptureInput.model_validate(
+                        message.get("payload")
+                    )
+                    await manager.send_input(session_id, payload)
+                except (ValidationError, ValueError) as exc:
+                    await websocket.send_json(
+                        {
+                            "type": "input_result",
+                            "id": input_id,
+                            "ok": False,
+                            "error": str(exc),
+                        }
+                    )
+                except HTTPException as exc:
+                    await websocket.send_json(
+                        {
+                            "type": "input_result",
+                            "id": input_id,
+                            "ok": False,
+                            "error": str(exc.detail),
+                        }
+                    )
+                else:
+                    await websocket.send_json(
+                        {"type": "input_result", "id": input_id, "ok": True}
+                    )
+            receive_task = asyncio.create_task(websocket.receive_json())
+
+        await websocket.send_json({"type": "status", "status": session.status})
+        await websocket.close(code=1000)
+    except WebSocketDisconnect:
+        return
+    finally:
+        if not receive_task.done():
+            receive_task.cancel()
+            await asyncio.gather(receive_task, return_exceptions=True)
 
 
 @router.post(

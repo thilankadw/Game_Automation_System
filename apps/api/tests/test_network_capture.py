@@ -253,6 +253,45 @@ def test_stopped_preview_returns_no_content_but_live_worker_errors_remain(
     assert active_preview.status_code == 409
 
 
+def test_network_capture_websocket_streams_frames_and_forwards_input(
+    client: TestClient,
+    monkeypatch,
+) -> None:
+    """A persistent socket carries preview frames and interactive input."""
+    session = SimpleNamespace(status="running", preview_image=b"jpeg-frame")
+    received_inputs: list[ScreenshotCaptureInput] = []
+
+    class FakeManager:
+        def get_live_session(self, _session_id: str) -> SimpleNamespace:
+            return session
+
+        async def send_input(
+            self, _session_id: str, payload: ScreenshotCaptureInput
+        ) -> None:
+            received_inputs.append(payload)
+
+    monkeypatch.setattr(network_capture_router, "manager", FakeManager())
+
+    with client.websocket_connect(f"{URL}/{'a' * 32}/stream") as websocket:
+        assert websocket.receive_bytes() == b"jpeg-frame"
+        websocket.send_json(
+            {
+                "type": "input",
+                "id": 1,
+                "payload": {"action": "click", "x": 0.5, "y": 0.25},
+            }
+        )
+        assert websocket.receive_json() == {
+            "type": "input_result",
+            "id": 1,
+            "ok": True,
+        }
+
+    assert received_inputs == [
+        ScreenshotCaptureInput(action="click", x=0.5, y=0.25)
+    ]
+
+
 def test_list_network_capture_sessions_starts_empty(
     client: TestClient,
     tmp_path: Path,

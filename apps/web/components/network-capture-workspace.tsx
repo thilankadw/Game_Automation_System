@@ -44,7 +44,6 @@ interface NetworkCaptureWorkspaceProps {
 
 const ACTIVE_STATUSES = new Set(["starting", "running"]);
 const STATUS_POLL_MS = 1500;
-const PREVIEW_POLL_MS = 500;
 const SAVED_SESSION_STATUSES = ["starting", "running", "stopped", "failed"];
 
 interface ImportedGame {
@@ -245,7 +244,7 @@ export function NetworkCaptureWorkspace({
   const [savedStatusFilter, setSavedStatusFilter] = useState("all");
   const [savedPage, setSavedPage] = useState(0);
   const [savedPageSize, setSavedPageSize] = useState(10);
-  const [previewFrame, setPreviewFrame] = useState(0);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(sessionsError);
   const [deletionTarget, setDeletionTarget] =
     useState<HistoryDeletionTarget | null>(null);
@@ -254,6 +253,9 @@ export function NetworkCaptureWorkspace({
   const [isStarting, setIsStarting] = useState(false);
   const [isStopping, setIsStopping] = useState(false);
   const previewViewportRef = useRef<HTMLDivElement>(null);
+  const previewObjectUrlRef = useRef<string | null>(null);
+  const streamSocketRef = useRef<WebSocket | null>(null);
+  const inputSequenceRef = useRef(0);
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
   const lifecycleGenerationRef = useRef(0);
@@ -325,14 +327,101 @@ export function NetworkCaptureWorkspace({
   }, [hasActiveSessions, refreshSessions]);
 
   useEffect(() => {
-    if (!isActive) {
+    const releasePreview = () => {
+      if (previewObjectUrlRef.current) {
+        URL.revokeObjectURL(previewObjectUrlRef.current);
+        previewObjectUrlRef.current = null;
+      }
+    };
+    const clearPreview = () => {
+      releasePreview();
+      setPreviewUrl(null);
+    };
+
+    if (!selectedSessionId || !isActive) {
+      clearPreview();
       return;
     }
-    const interval = window.setInterval(() => {
-      setPreviewFrame((frame) => frame + 1);
-    }, PREVIEW_POLL_MS);
-    return () => window.clearInterval(interval);
-  }, [isActive]);
+
+    clearPreview();
+    let disposed = false;
+    let reconnectTimer: number | null = null;
+    let socket: WebSocket | null = null;
+
+    const connect = () => {
+      if (disposed) {
+        return;
+      }
+      const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+      socket = new WebSocket(
+        `${protocol}//${window.location.host}/network-capture-preview/${encodeURIComponent(selectedSessionId)}/stream`,
+      );
+      socket.binaryType = "blob";
+      streamSocketRef.current = socket;
+
+      socket.onmessage = (event: MessageEvent<string | Blob>) => {
+        if (typeof event.data === "string") {
+          try {
+            const message = JSON.parse(event.data) as {
+              type?: string;
+              ok?: boolean;
+              error?: string;
+            };
+            if (message.type === "input_result" && message.ok === false) {
+              setError(`Could not forward game input: ${message.error ?? "Unknown error"}`);
+            } else if (message.type === "error") {
+              setError(message.error ?? "The live game connection returned an error.");
+            }
+          } catch (messageError) {
+            setError(
+              messageError instanceof Error
+                ? `Could not read the live game response: ${messageError.message}`
+                : "Could not read the live game response.",
+            );
+          }
+          return;
+        }
+
+        if (previewObjectUrlRef.current) {
+          URL.revokeObjectURL(previewObjectUrlRef.current);
+        }
+        const nextUrl = URL.createObjectURL(event.data);
+        previewObjectUrlRef.current = nextUrl;
+        setPreviewUrl(nextUrl);
+      };
+
+      socket.onerror = () => {
+        setError("Could not connect to the live game preview.");
+      };
+      socket.onclose = (event) => {
+        if (streamSocketRef.current === socket) {
+          streamSocketRef.current = null;
+        }
+        if (disposed) {
+          return;
+        }
+        clearPreview();
+        if (event.code === 1000 || event.code === 4404 || event.code === 4409) {
+          return;
+        }
+        setError("The live preview connection was interrupted. Reconnecting…");
+        reconnectTimer = window.setTimeout(connect, 1000);
+      };
+    };
+
+    connect();
+    return () => {
+      disposed = true;
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+      }
+      if (streamSocketRef.current === socket) {
+        streamSocketRef.current = null;
+      }
+      socket?.close(1000);
+      releasePreview();
+    };
+  }, [isActive, selectedSessionId]);
 
   const start = async (input: NetworkCaptureInput) => {
     setError(null);
@@ -565,39 +654,22 @@ export function NetworkCaptureWorkspace({
   };
 
   const sendInput = useCallback(
-    async (input: ScreenshotCaptureInput) => {
+    (input: ScreenshotCaptureInput) => {
       if (!selectedSessionId || !isActive) {
         return;
       }
-      try {
-        const response = await fetch(
-          `/network-capture-preview/${encodeURIComponent(selectedSessionId)}/input`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(input),
-            cache: "no-store",
-          },
-        );
-        if (!response.ok) {
-          let detail = response.statusText || `HTTP ${response.status}`;
-          try {
-            const body = (await response.json()) as { detail?: unknown };
-            if (typeof body.detail === "string") {
-              detail = body.detail;
-            }
-          } catch {
-            // Use the HTTP status when the proxy returns a non-JSON error.
-          }
-          setError(`Could not forward game input: ${detail}`);
-        }
-      } catch (inputError) {
-        setError(
-          inputError instanceof Error
-            ? `Could not forward game input: ${inputError.message}`
-            : "Could not forward game input.",
-        );
+      const socket = streamSocketRef.current;
+      if (!socket || socket.readyState !== WebSocket.OPEN) {
+        setError("The live game connection is not ready for input.");
+        return;
       }
+      socket.send(
+        JSON.stringify({
+          type: "input",
+          id: ++inputSequenceRef.current,
+          payload: input,
+        }),
+      );
     },
     [isActive, selectedSessionId],
   );
@@ -722,10 +794,6 @@ export function NetworkCaptureWorkspace({
     };
   }, [isActive, selectedSessionId, sendInput]);
 
-  const previewUrl =
-    selectedSession?.preview_available && isActive
-      ? `/network-capture-preview/${encodeURIComponent(selectedSession.id)}/preview?frame=${previewFrame}`
-      : null;
   const normalizedCatalogSearch = catalogSearch.trim().toLowerCase();
   const matchingCatalogGames = csvGames.filter((game) => {
     const matchesSearch =
@@ -826,7 +894,6 @@ export function NetworkCaptureWorkspace({
 
   const viewSession = (sessionId: string) => {
     setSelectedSessionId(sessionId);
-    setPreviewFrame((frame) => frame + 1);
     window.requestAnimationFrame(() => {
       document
         .getElementById("network-capture-live-preview")
