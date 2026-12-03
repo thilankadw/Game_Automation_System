@@ -23,6 +23,14 @@ const nextConfig = {
         source: "/screenshots/:path*",
         destination: `${apiUrl}/screenshots/:path*`,
       },
+      {
+        source: "/network-capture-preview/:path*",
+        destination: `${apiUrl}/network-capture/sessions/:path*`,
+      },
+      {
+        source: "/network-capture-logs/:sessionId",
+        destination: `${apiUrl}/network-capture/sessions/:sessionId/archive`,
+      },
     ];
   },
 };

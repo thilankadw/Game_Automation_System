@@ -15,6 +15,9 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 SCREENSHOT_DIR = DATA_DIR / "screenshots"
 SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
 
+NETWORK_LOG_DIR = DATA_DIR / "network_logs"
+NETWORK_LOG_DIR.mkdir(parents=True, exist_ok=True)
+
 DATABASE_URL = os.getenv("DATABASE_URL") or URL.create(
     drivername="mysql+aiomysql",
     username=os.getenv("MYSQL_USER", "root"),

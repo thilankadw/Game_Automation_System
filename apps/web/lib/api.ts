@@ -75,6 +75,26 @@ export interface Game {
   balance_check_formula: string;
 }
 
+/** A persisted game returned by the CSV import endpoint. */
+export interface ImportedCatalogGame extends Game {
+  provider_name: string;
+}
+
+/** Result of persisting an uploaded games CSV. */
+export interface GameCsvImportResult {
+  created: number;
+  updated: number;
+  unchanged: number;
+  games: ImportedCatalogGame[];
+}
+
+/** One game row parsed from the capture workspace CSV. */
+export interface GameCsvImportInput {
+  name: string;
+  provider_name: string;
+  url: string;
+}
+
 /** Fields accepted when creating or updating a game. */
 export interface GameInput {
   name: string;
@@ -109,6 +129,34 @@ export interface RoiCaptureSession {
   created_at: string;
   reused: boolean;
 }
+
+/** Status of a live or finalized network capture session. */
+export type NetworkCaptureStatus = "starting" | "running" | "stopped" | "failed";
+
+/** Network capture session metadata returned by the API. */
+export interface NetworkCaptureSession {
+  id: string;
+  game_id: number | null;
+  game_name: string;
+  provider_name: string;
+  url: string;
+  status: NetworkCaptureStatus;
+  record_count: number;
+  error: string | null;
+  warning: string | null;
+  log_filename: string;
+  log_files: string[];
+  logs_deleted: boolean;
+  preview_available: boolean;
+  created_at: string;
+  finished_at: string | null;
+  reused: boolean;
+}
+
+/** Catalog game or uploaded CSV job used to start a network capture. */
+export type NetworkCaptureInput =
+  | { game_id: number }
+  | { game_name: string; provider_name: string; url: string };
 
 /** Viewport and browser mode shared by ROI drawing and screenshot capture. */
 export interface CaptureConfig {
@@ -181,6 +229,13 @@ export interface GameCatalogScrapeInput {
 /** Input event forwarded to the server-side capture browser. */
 export type ScreenshotCaptureInput =
   | { action: "click"; x: number; y: number }
+  | {
+      action: "scroll";
+      x: number;
+      y: number;
+      delta_x: number;
+      delta_y: number;
+    }
   | { action: "press"; key: string }
   | { action: "type"; text: string };
 
@@ -562,6 +617,73 @@ export function stopRoiCapture(sessionId: string): Promise<void> {
 }
 
 /**
+ * Start a network capture for a game already registered in the workspace.
+ */
+export function startNetworkCapture(
+  input: NetworkCaptureInput,
+): Promise<NetworkCaptureSession> {
+  return request<NetworkCaptureSession>("/network-capture/sessions", {
+    method: "POST",
+    body: JSON.stringify(input),
+    signal: AbortSignal.timeout(60000),
+  });
+}
+
+/**
+ * Fetch saved and active network capture sessions.
+ */
+export function getNetworkCaptureSessions(): Promise<NetworkCaptureSession[]> {
+  return request<NetworkCaptureSession[]>("/network-capture/sessions");
+}
+
+/**
+ * Fetch current progress for a network capture session.
+ */
+export function getNetworkCaptureSession(
+  sessionId: string,
+): Promise<NetworkCaptureSession> {
+  return request<NetworkCaptureSession>(
+    `/network-capture/sessions/${encodeURIComponent(sessionId)}`,
+  );
+}
+
+/**
+ * Stop a live network capture and finalize its server-side log file.
+ */
+export function stopNetworkCapture(sessionId: string): Promise<void> {
+  return request<void>(
+    `/network-capture/sessions/${encodeURIComponent(sessionId)}`,
+    { method: "DELETE", signal: AbortSignal.timeout(60000) },
+  );
+}
+
+/**
+ * Delete traffic logs for the selected sessions while retaining their history.
+ */
+export function deleteNetworkCaptureLogs(
+  sessionIds: string[],
+): Promise<NetworkCaptureSession[]> {
+  return request<NetworkCaptureSession[]>("/network-capture/sessions/logs", {
+    method: "DELETE",
+    body: JSON.stringify({ session_ids: sessionIds }),
+    signal: AbortSignal.timeout(60000),
+  });
+}
+
+/**
+ * Permanently delete selected network capture sessions and their metadata.
+ */
+export function deleteNetworkCaptureHistory(
+  sessionIds: string[],
+): Promise<void> {
+  return request<void>("/network-capture/sessions/history", {
+    method: "DELETE",
+    body: JSON.stringify({ session_ids: sessionIds }),
+    signal: AbortSignal.timeout(60000),
+  });
+}
+
+/**
  * Start an automated spin-and-screenshot run for a game.
  *
  * Pass `previewOnly` to open the game and stream live frames without clicking
@@ -874,6 +996,24 @@ export function updateGame(
   });
 }
 
+/** Update only the URL of an existing game. */
+export function updateGameUrl(gameId: number, url: string): Promise<Game> {
+  return request<Game>(`/games/${gameId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ url }),
+  });
+}
+
+/** Persist rows from an uploaded CSV as catalog games. */
+export function importGamesCsv(
+  games: GameCsvImportInput[],
+): Promise<GameCsvImportResult> {
+  return request<GameCsvImportResult>("/games/import-csv", {
+    method: "POST",
+    body: JSON.stringify({ games }),
+  });
+}
+
 /**
  * Create a new ROI set and attach it to an existing game in one update.
  */
@@ -953,15 +1093,15 @@ async function getAllPages<T>(
 }
 
 /**
- * Fetch all games, up to ten pages of 100 records.
+ * Fetch up to 5,000 games (50 pages of 100 records).
  */
 export function getAllGames(): Promise<Game[]> {
-  return getAllPages((skip) => getGamesPage({ skip, limit: 100 }));
+  return getAllPages((skip) => getGamesPage({ skip, limit: 100 }), 50);
 }
 
 /**
- * Fetch all game providers, up to ten pages of 100 records.
+ * Fetch up to 5,000 game providers (50 pages of 100 records).
  */
 export function getAllProviders(): Promise<GameProvider[]> {
-  return getAllPages((skip) => getProvidersPage({ skip, limit: 100 }));
+  return getAllPages((skip) => getProvidersPage({ skip, limit: 100 }), 50);
 }

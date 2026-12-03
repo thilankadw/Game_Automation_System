@@ -21,6 +21,44 @@ screenshot capture, ROI capture, and the live preview all use headed Chrome on
 a virtual display. A virtual display provides a server-side desktop but does
 not guarantee access to websites that restrict automated browsing.
 
+The **Network capture** workspace opens a game already registered in the
+catalog in a server-side Playwright browser, streams an interactive preview
+with mouse, wheel, and keyboard input, and records dynamic HTTP responses and
+WebSocket frames. Each session writes
+comma-terminated, parser-compatible JSON records into separate GET, POST, and
+WebSocket files, plus a capture summary and `session.json`, beneath
+`apps/api/data/network_logs/<provider>/<game>/<date>/<session-id>/`, with
+lowercase provider and game folder names, separately from screenshot data. Each
+capture session runs in its own worker process and
+browser, so concurrently launched games cannot share browser state or log
+files. Up to 50 network captures can run concurrently; actual capacity depends
+on the server's available CPU and memory. The workspace lists log filenames
+grouped by game and session, with one archive download per session. It accepts a CSV with
+`game_name`, `provider`, and `url` columns and lists each imported game for
+individual capture. Downloaded archives place files beneath
+`<provider>/<game>/` (lowercase) and are named with the lowercase sanitized
+game name and session start date and time in UTC. Logs and summaries can be
+deleted while retaining session metadata, or a session's full history and
+metadata can be permanently deleted. Active captures are stopped before
+deletion. Game-wide history deletion does not remove the game from the imported
+games list. The workspace also supports permanently deleting all saved capture
+history across games in one action, while retaining the imported games list. As
+games CSV rows are persisted in the game catalog; importing the same
+case-insensitive provider/game pair updates only its URL and preserves existing
+game settings. The catalog can be searched and paginated, with URL editing and
+game deletion available in the workspace. Active captures can be searched,
+sorted by start time, paginated, and opened individually. As
+in `save.py`, a legacy copy of every GET/POST response and WebSocket frame is
+also written under the session's `legacy/` folder, including static and noise
+traffic; its filenames appear in the workspace and its files are included in
+the session archive. Primary logs still filter static and common noise
+traffic. Cookie and authorization headers are not written. URLs and payloads
+may still contain session data, so restrict access to the API host and
+downloaded logs.
+
+If starting a capture returns `Not Found`, restart the API process from
+`apps/api` so it loads the Network capture routes.
+
 Start the API normally:
 
 ```bash

@@ -306,11 +306,17 @@ def test_capture_session_forwards_embedded_browser_input(
     session = screenshot_capture.manager.get_session(session_id)
     session.status = "running"
 
-    mouse = SimpleNamespace(calls=[])
+    mouse = SimpleNamespace(calls=[], move_calls=[], wheel_calls=[])
     keyboard = SimpleNamespace(calls=[])
 
     async def click(x: int, y: int) -> None:
         mouse.calls.append((x, y))
+
+    async def move(x: int, y: int) -> None:
+        mouse.move_calls.append((x, y))
+
+    async def wheel(delta_x: float, delta_y: float) -> None:
+        mouse.wheel_calls.append((delta_x, delta_y))
 
     async def press(key: str) -> None:
         keyboard.calls.append(("press", key))
@@ -319,7 +325,7 @@ def test_capture_session_forwards_embedded_browser_input(
         keyboard.calls.append(("type", text))
 
     session.page = SimpleNamespace(
-        mouse=SimpleNamespace(click=click),
+        mouse=SimpleNamespace(click=click, move=move, wheel=wheel),
         keyboard=SimpleNamespace(press=press, type=type_text),
     )
     input_url = f"{URL}/{session_id}/input"
@@ -336,6 +342,24 @@ def test_capture_session_forwards_embedded_browser_input(
                 round(screenshot_capture.viewport_size()[1] * 0.25),
             )
         ]
+        scroll_response = client.post(
+            input_url,
+            json={
+                "action": "scroll",
+                "x": 0.25,
+                "y": 0.75,
+                "delta_x": 12,
+                "delta_y": -120,
+            },
+        )
+        assert scroll_response.status_code == 204
+        assert mouse.move_calls == [
+            (
+                round(screenshot_capture.viewport_size()[0] * 0.25),
+                round(screenshot_capture.viewport_size()[1] * 0.75),
+            )
+        ]
+        assert mouse.wheel_calls == [(12, -120)]
 
         assert client.post(
             input_url, json={"action": "type", "text": "hello"}

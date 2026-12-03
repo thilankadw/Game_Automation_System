@@ -81,6 +81,18 @@ export function ActivityIcon(props: IconProps) {
   );
 }
 
+/** Renders the connected nodes icon used for network capture. */
+export function NetworkIcon(props: IconProps) {
+  return (
+    <IconFrame {...props}>
+      <circle cx="6" cy="12" r="2.5" />
+      <circle cx="18" cy="6" r="2.5" />
+      <circle cx="18" cy="18" r="2.5" />
+      <path d="m8.3 10.9 7.4-3.8M8.3 13.1l7.4 3.8" />
+    </IconFrame>
+  );
+}
+
 /** Renders a right-pointing arrow. */
 export function ArrowRightIcon(props: IconProps) {
   return (

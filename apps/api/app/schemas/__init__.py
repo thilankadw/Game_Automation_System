@@ -1,7 +1,17 @@
 """Pydantic request and response schemas."""
 
 from app.schemas.capture_config import CaptureConfigRead
-from app.schemas.game import GameBase, GameCreate, GamePage, GameRead, GameUpdate
+from app.schemas.game import (
+    GameBase,
+    GameCreate,
+    GameCsvImportGame,
+    GameCsvImportGameRead,
+    GameCsvImportRequest,
+    GameCsvImportResult,
+    GamePage,
+    GameRead,
+    GameUpdate,
+)
 from app.schemas.game_catalog import (
     GameCatalogScrapeCreate,
     GameCatalogScrapeRead,
@@ -12,6 +22,12 @@ from app.schemas.game_provider import (
     GameProviderPage,
     GameProviderRead,
     GameProviderUpdate,
+)
+from app.schemas.network_capture import (
+    NetworkCaptureLogsDelete,
+    NetworkCaptureSessionCreate,
+    NetworkCaptureSessionRead,
+    NetworkCaptureSessionsDelete,
 )
 from app.schemas.ocr import (
     OcrBalanceCheckItemRead,
@@ -49,6 +65,10 @@ __all__ = [
     "GameCatalogScrapeCreate",
     "GameCatalogScrapeRead",
     "GameCreate",
+    "GameCsvImportGame",
+    "GameCsvImportGameRead",
+    "GameCsvImportRequest",
+    "GameCsvImportResult",
     "GamePage",
     "GameProviderBase",
     "GameProviderCreate",
@@ -57,6 +77,10 @@ __all__ = [
     "GameProviderUpdate",
     "GameRead",
     "GameUpdate",
+    "NetworkCaptureLogsDelete",
+    "NetworkCaptureSessionCreate",
+    "NetworkCaptureSessionRead",
+    "NetworkCaptureSessionsDelete",
     "OcrBalanceCheckItemRead",
     "OcrBalanceCheckRead",
     "OcrDeletedSpinReadingRead",

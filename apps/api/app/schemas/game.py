@@ -1,5 +1,7 @@
 """Game request and response schemas."""
 
+from urllib.parse import urlsplit
+
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.schemas.roi import RoiSetCreate, RoiSetRead
@@ -110,6 +112,63 @@ class GameRead(GameBase):
     id: int
     roi_set_id: int | None = None
     roi_set: RoiSetRead | None = None
+
+
+class GameCsvImportGame(BaseModel):
+    """One validated game record from an uploaded CSV."""
+
+    name: str = Field(min_length=1, max_length=255)
+    provider_name: str = Field(min_length=1, max_length=255)
+    url: str = Field(min_length=1, max_length=2048)
+
+    @field_validator("name", "provider_name")
+    @classmethod
+    def _nonblank_name(cls, value: str) -> str:
+        """Trim imported names and reject whitespace-only values."""
+        value = value.strip()
+        if not value:
+            raise ValueError("Game and provider names cannot be blank.")
+        return value
+
+    @field_validator("url")
+    @classmethod
+    def _valid_http_url(cls, value: str) -> str:
+        """Only persist credential-free HTTP(S) game URLs."""
+        try:
+            parts = urlsplit(value)
+        except ValueError as exc:
+            raise ValueError("The game URL is invalid.") from exc
+        if (
+            parts.scheme not in {"http", "https"}
+            or not parts.hostname
+            or parts.username is not None
+            or parts.password is not None
+        ):
+            raise ValueError(
+                "The game URL must be HTTP(S) and must not contain credentials."
+            )
+        return value
+
+
+class GameCsvImportRequest(BaseModel):
+    """Games to persist from a CSV upload."""
+
+    games: list[GameCsvImportGame] = Field(min_length=1, max_length=5000)
+
+
+class GameCsvImportGameRead(GameRead):
+    """Imported game record including its provider display name."""
+
+    provider_name: str
+
+
+class GameCsvImportResult(BaseModel):
+    """Summary and persisted records from a CSV import."""
+
+    created: int
+    updated: int
+    unchanged: int
+    games: list[GameCsvImportGameRead]
 
 
 class GamePage(BaseModel):

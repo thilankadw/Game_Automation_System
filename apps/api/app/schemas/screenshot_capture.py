@@ -27,15 +27,17 @@ class ScreenshotCaptureSessionCreate(BaseModel):
 
 
 class ScreenshotCaptureInput(BaseModel):
-    """A mouse click or keyboard input for the embedded capture browser."""
+    """Mouse, wheel, or keyboard input for an embedded capture browser."""
 
     model_config = ConfigDict(extra="forbid")
 
-    action: Literal["click", "press", "type"]
+    action: Literal["click", "press", "type", "scroll"]
     x: float | None = Field(default=None, ge=0, le=1)
     y: float | None = Field(default=None, ge=0, le=1)
     key: str | None = Field(default=None, min_length=1, max_length=20)
     text: str | None = Field(default=None, max_length=1000)
+    delta_x: float = Field(default=0, ge=-2000, le=2000)
+    delta_y: float = Field(default=0, ge=-2000, le=2000)
 
     @model_validator(mode="after")
     def validate_action_payload(self) -> "ScreenshotCaptureInput":
@@ -46,6 +48,11 @@ class ScreenshotCaptureInput(BaseModel):
             raise ValueError("Key press input requires a key.")
         if self.action == "type" and self.text is None:
             raise ValueError("Text input requires text.")
+        if self.action == "scroll":
+            if self.x is None or self.y is None:
+                raise ValueError("Scroll input requires normalized x and y.")
+            if self.delta_x == 0 and self.delta_y == 0:
+                raise ValueError("Scroll input requires a non-zero delta.")
         return self
 
 

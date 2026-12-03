@@ -8,6 +8,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_db
 from app.schemas import (
     GameCreate,
+    GameCsvImportGameRead,
+    GameCsvImportRequest,
+    GameCsvImportResult,
     GamePage,
     GameRead,
     GameUpdate,
@@ -32,6 +35,29 @@ async def create_game(payload: GameCreate, db: DbSession) -> GameRead:
     """
     game = await game_service.create_game(db, payload)
     return GameRead.model_validate(game)
+
+
+@router.post("/import-csv", response_model=GameCsvImportResult)
+async def import_games_csv(
+    payload: GameCsvImportRequest,
+    db: DbSession,
+) -> GameCsvImportResult:
+    """Persist CSV games, updating URLs for existing provider/game matches."""
+    imported, created, updated, unchanged = await game_service.import_games_csv(
+        db, payload.games
+    )
+    return GameCsvImportResult(
+        created=created,
+        updated=updated,
+        unchanged=unchanged,
+        games=[
+            GameCsvImportGameRead(
+                **GameRead.model_validate(game).model_dump(),
+                provider_name=provider_name,
+            )
+            for game, provider_name in imported
+        ],
+    )
 
 
 @router.get("", response_model=GamePage)
