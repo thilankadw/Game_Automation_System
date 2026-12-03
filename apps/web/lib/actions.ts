@@ -6,11 +6,15 @@ import type { ActionResult } from "@/lib/action-result";
 import {
   type GameCatalogScrape,
   type GameCatalogScrapeInput,
+  type GameCsvImportInput,
+  type GameCsvImportResult,
   type GameInput,
   type GameProvider,
   type GameProviderInput,
   type OcrRun,
   type OcrSpinReadingUpdate,
+  type NetworkCaptureSession,
+  type NetworkCaptureInput,
   type RoiCaptureSession,
   type RoiInput,
   type RoiName,
@@ -33,23 +37,31 @@ import {
   getGameCatalogScrape,
   getOcrRun,
   getOcrRuns,
+  getNetworkCaptureSession,
+  getNetworkCaptureSessions,
+  deleteNetworkCaptureLogs,
+  deleteNetworkCaptureHistory,
   getProvidersPage,
   getRoiCaptureSessions,
   getRoiSets,
   getScreenshotCaptureSession,
   getScreenshotCaptureSessions,
+  importGamesCsv,
   refreshScreenshotCaptureRois,
   restoreOcrReading,
   startOcrRun,
+  startNetworkCapture,
   startRoiCapture,
   startGameCatalogScrape,
   startScreenshotCapture,
   sendScreenshotCaptureInput,
   stopOcrRun,
+  stopNetworkCapture,
   stopRoiCapture,
   stopGameCatalogScrape,
   stopScreenshotCapture,
   updateGame,
+  updateGameUrl,
   updateGameRoiSet,
   updateOcrReading,
   updateProvider,
@@ -61,6 +73,19 @@ export type ScreenshotSessionResult =
   | { ok: true; session: ScreenshotCaptureSession }
   | { ok: false; error: string };
 
+/** Result of starting or refreshing a network capture session. */
+export type NetworkCaptureSessionResult =
+  | { ok: true; session: NetworkCaptureSession }
+  | { ok: false; error: string };
+
+/** Result of deleting network capture logs while retaining session history. */
+export type NetworkCaptureLogDeleteResult =
+  | { ok: true; sessions: NetworkCaptureSession[] }
+  | { ok: false; error: string };
+
+/** Result of permanently deleting network capture history. */
+export type NetworkCaptureHistoryDeleteResult = ActionResult;
+
 /** Result of an OCR action that returns run state. */
 export type OcrRunResult =
   | { ok: true; run: OcrRun }
@@ -69,6 +94,16 @@ export type OcrRunResult =
 /** Result of a catalog scrape action that returns session state. */
 export type GameCatalogScrapeResult =
   | { ok: true; session: GameCatalogScrape }
+  | { ok: false; error: string };
+
+/** Result of persisting an uploaded games CSV. */
+export type GameCsvImportActionResult =
+  | ({ ok: true } & GameCsvImportResult)
+  | { ok: false; error: string };
+
+/** Result of changing a catalog game's URL. */
+export type GameUrlUpdateResult =
+  | { ok: true; gameId: number; url: string }
   | { ok: false; error: string };
 
 /** Active work currently running for one game. */
@@ -275,6 +310,38 @@ export async function deleteGameAction(
   }
 }
 
+/** Persist CSV rows and return the resulting database records. */
+export async function importGamesCsvAction(
+  games: GameCsvImportInput[],
+): Promise<GameCsvImportActionResult> {
+  try {
+    const result = await importGamesCsv(games);
+    revalidateCatalog();
+    return { ok: true, ...result };
+  } catch (error) {
+    return { ok: false, error: errorMessage(error) };
+  }
+}
+
+/** Update only a game's URL. */
+export async function updateGameUrlAction(
+  gameId: number,
+  url: string,
+): Promise<GameUrlUpdateResult> {
+  const normalizedUrl = url.trim();
+  if (!normalizedUrl) {
+    return { ok: false, error: "Game URL is required." };
+  }
+
+  try {
+    const game = await updateGameUrl(gameId, normalizedUrl);
+    revalidateCatalog();
+    return { ok: true, gameId: game.id, url: game.url };
+  } catch (error) {
+    return { ok: false, error: errorMessage(error) };
+  }
+}
+
 /** Create a game provider. */
 export async function createProviderAction(
   input: GameProviderInput,
@@ -423,6 +490,77 @@ export async function startRoiCaptureAction(
   try {
     const session = await startRoiCapture(gameId);
     return { ok: true, reused: session.reused };
+  } catch (error) {
+    return { ok: false, error: errorMessage(error) };
+  }
+}
+
+/** Start collecting network traffic for a catalog game. */
+export async function startNetworkCaptureAction(
+  input: NetworkCaptureInput,
+): Promise<NetworkCaptureSessionResult> {
+  try {
+    const session = await startNetworkCapture(input);
+    return { ok: true, session };
+  } catch (error) {
+    if (
+      error instanceof ApiError &&
+      error.status === 404 &&
+      error.message === "Not Found"
+    ) {
+      return {
+        ok: false,
+        error:
+          "The running API does not include Network Capture routes. Restart the API from apps/api, then try again.",
+      };
+    }
+    return { ok: false, error: errorMessage(error) };
+  }
+}
+
+/** Fetch the latest state of a network capture. */
+export async function getNetworkCaptureSessionAction(
+  sessionId: string,
+): Promise<NetworkCaptureSessionResult> {
+  try {
+    const session = await getNetworkCaptureSession(sessionId);
+    return { ok: true, session };
+  } catch (error) {
+    return { ok: false, error: errorMessage(error) };
+  }
+}
+
+/** Stop an active network capture. */
+export async function stopNetworkCaptureAction(
+  sessionId: string,
+): Promise<ActionResult> {
+  try {
+    await stopNetworkCapture(sessionId);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: errorMessage(error) };
+  }
+}
+
+/** Stop active captures and delete selected sessions' log files. */
+export async function deleteNetworkCaptureLogsAction(
+  sessionIds: string[],
+): Promise<NetworkCaptureLogDeleteResult> {
+  try {
+    const sessions = await deleteNetworkCaptureLogs(sessionIds);
+    return { ok: true, sessions };
+  } catch (error) {
+    return { ok: false, error: errorMessage(error) };
+  }
+}
+
+/** Permanently delete selected network capture sessions and their metadata. */
+export async function deleteNetworkCaptureHistoryAction(
+  sessionIds: string[],
+): Promise<NetworkCaptureHistoryDeleteResult> {
+  try {
+    await deleteNetworkCaptureHistory(sessionIds);
+    return { ok: true };
   } catch (error) {
     return { ok: false, error: errorMessage(error) };
   }

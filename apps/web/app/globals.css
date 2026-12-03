@@ -1415,6 +1415,137 @@ button {
   max-width: 240px;
 }
 
+.network-capture-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.network-capture-live {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.network-capture-filters {
+  display: grid;
+  grid-template-columns: minmax(200px, 2fr) repeat(3, minmax(130px, 1fr)) auto;
+  align-items: end;
+  gap: 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border);
+}
+
+.network-capture-filter {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.network-capture-catalog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.network-capture-game-url {
+  display: inline-block;
+  max-width: 280px;
+  overflow-wrap: anywhere;
+}
+
+.network-capture-clear-filters {
+  margin-bottom: 1px;
+  white-space: nowrap;
+}
+
+.network-capture-no-results {
+  margin: 0;
+  padding: 20px;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.network-capture-game-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  padding: 16px 20px;
+}
+
+.network-capture-game-group h3 {
+  margin: 0;
+  font-size: 13px;
+}
+
+.network-capture-game-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.network-capture-session-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.network-capture-files summary {
+  color: var(--accent);
+  cursor: pointer;
+  font-size: 11px;
+}
+
+.network-capture-files summary:focus-visible {
+  border-radius: 3px;
+  outline: 2px solid var(--accent-line);
+  outline-offset: 3px;
+}
+
+.network-capture-files[open] .network-capture-session-files {
+  max-height: 260px;
+  margin-top: 10px;
+  overflow-y: auto;
+  padding-right: 8px;
+}
+
+.network-capture-session-files {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.network-capture-session-files li {
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.network-capture-workspace .pagination-link:disabled {
+  background: transparent;
+  cursor: not-allowed;
+  opacity: 0.35;
+}
+
+.network-capture-workspace button.pagination-link {
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+}
+
+.network-capture-workspace button.pagination-link:disabled {
+  cursor: not-allowed;
+}
+
 .capture-roi-list {
   display: flex;
   flex-wrap: wrap;
@@ -1458,6 +1589,15 @@ button {
   width: 100%;
   height: 100%;
   object-fit: fill;
+}
+
+.network-capture-browser-viewport > img {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 75%;
+  height: 75%;
+  transform: translate(-50%, -50%);
 }
 
 .capture-roi-overlay {
@@ -3294,6 +3434,10 @@ button {
     grid-template-columns: minmax(0, 1fr);
   }
 
+  .network-capture-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .app-sidebar {
     position: sticky;
     z-index: 20;
@@ -3357,6 +3501,15 @@ button {
 }
 
 @media (max-width: 720px) {
+  .network-capture-game-group-header {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .network-capture-session-actions {
+    align-items: flex-start;
+  }
+
   .capture-screen {
     min-height: 65vh;
   }
@@ -3447,6 +3600,23 @@ button {
 @media (max-width: 520px) {
   .app-main {
     padding: 24px 14px 44px;
+  }
+
+  .network-capture-workspace {
+    gap: 18px;
+  }
+
+  .network-capture-filters {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 14px;
+  }
+
+  .network-capture-clear-filters {
+    justify-self: start;
+  }
+
+  .network-capture-game-groups {
+    padding: 14px;
   }
 
   .brand-copy {

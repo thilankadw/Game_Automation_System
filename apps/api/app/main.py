@@ -19,6 +19,7 @@ from app.routers import (
     game_catalog,
     game_providers,
     games,
+    network_capture,
     ocr,
     roi_capture,
     roi_sets,
@@ -26,6 +27,7 @@ from app.routers import (
 )
 from app.services.browser import headless
 from app.services.game_catalog import manager as game_catalog_manager
+from app.services.network_capture import manager as network_capture_manager
 from app.services.ocr_extraction import manager as ocr_manager
 from app.services.roi_capture import manager as roi_capture_manager
 from app.services.screenshot_capture import manager as screenshot_manager
@@ -71,6 +73,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     await roi_capture_manager.shutdown()
     await screenshot_manager.shutdown()
     await game_catalog_manager.shutdown()
+    await network_capture_manager.shutdown()
     await ocr_manager.shutdown()
     stop_virtual_display()
     await engine.dispose()
@@ -84,6 +87,7 @@ app.include_router(capture_config.router)
 app.include_router(game_catalog.router)
 app.include_router(game_providers.router)
 app.include_router(games.router)
+app.include_router(network_capture.router)
 app.include_router(roi_sets.router)
 app.include_router(roi_capture.router)
 app.include_router(screenshot_capture.router)

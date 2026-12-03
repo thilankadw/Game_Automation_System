@@ -941,6 +941,20 @@ class ScreenshotCaptureManager:
                 min(width - 1, round(user_input.x * width)),
                 min(height - 1, round(user_input.y * height)),
             )
+        elif user_input.action == "scroll":
+            if user_input.x is None or user_input.y is None:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="Scroll input requires normalized x and y.",
+                )
+            width, height = viewport_size()
+            await session.page.mouse.move(
+                min(width - 1, round(user_input.x * width)),
+                min(height - 1, round(user_input.y * height)),
+            )
+            await session.page.mouse.wheel(
+                user_input.delta_x, user_input.delta_y
+            )
         elif user_input.action == "type":
             if user_input.text is None:
                 raise HTTPException(

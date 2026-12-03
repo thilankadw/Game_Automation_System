@@ -6,6 +6,7 @@ import {
   ActivityIcon,
   GamesIcon,
   LayersIcon,
+  NetworkIcon,
   OverviewIcon,
   ProvidersIcon,
 } from "@/components/icons";
@@ -15,6 +16,7 @@ const navigation = [
   { href: "/games", label: "Games", icon: <GamesIcon /> },
   { href: "/catalog", label: "Web extraction", icon: <ActivityIcon /> },
   { href: "/providers", label: "Providers", icon: <ProvidersIcon /> },
+  { href: "/network-capture", label: "Network capture", icon: <NetworkIcon /> },
 ];
 
 /**

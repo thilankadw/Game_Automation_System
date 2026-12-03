@@ -401,3 +401,104 @@ def test_update_game_rejects_invalid_balance_formula(
     )
 
     assert response.status_code == 422
+
+
+def test_csv_import_persists_games_and_updates_matching_urls(
+    client: TestClient,
+) -> None:
+    """CSV imports persist games and preserve settings on URL updates."""
+    first_import = client.post(
+        "/games/import-csv",
+        json={
+            "games": [
+                {
+                    "name": "Crystal Queen",
+                    "provider_name": "Quickspin",
+                    "url": "https://example.test/old",
+                },
+                {
+                    "name": "Crystal Queen",
+                    "provider_name": "quickspin",
+                    "url": "https://example.test/new",
+                },
+                {
+                    "name": "Sakura Fortune",
+                    "provider_name": "Quickspin",
+                    "url": "https://example.test/sakura",
+                },
+            ]
+        },
+    )
+
+    assert first_import.status_code == 200
+    result = first_import.json()
+    assert result["created"] == 2
+    assert result["updated"] == 0
+    assert result["unchanged"] == 0
+    assert len(result["games"]) == 2
+    crystal_queen = next(
+        game for game in result["games"] if game["name"] == "Crystal Queen"
+    )
+    assert crystal_queen["provider_name"] == "Quickspin"
+    assert crystal_queen["url"] == "https://example.test/new"
+
+    game_id = crystal_queen["id"]
+    assert (
+        client.patch(
+            f"/games/{game_id}",
+            json={"number_of_spins": 250},
+        ).status_code
+        == 200
+    )
+    second_import = client.post(
+        "/games/import-csv",
+        json={
+            "games": [
+                {
+                    "name": "Crystal Queen",
+                    "provider_name": "QUICKSPIN",
+                    "url": "https://example.test/updated",
+                },
+                {
+                    "name": "Sakura Fortune",
+                    "provider_name": "Quickspin",
+                    "url": "https://example.test/sakura",
+                },
+            ]
+        },
+    )
+
+    assert second_import.status_code == 200
+    updated_result = second_import.json()
+    assert updated_result["created"] == 0
+    assert updated_result["updated"] == 1
+    assert updated_result["unchanged"] == 1
+    updated_crystal_queen = next(
+        game for game in updated_result["games"] if game["name"] == "Crystal Queen"
+    )
+    assert updated_crystal_queen["id"] == game_id
+    assert updated_crystal_queen["url"] == "https://example.test/updated"
+    assert updated_crystal_queen["number_of_spins"] == 250
+
+
+def test_csv_import_rejects_non_http_or_credential_urls(
+    client: TestClient,
+) -> None:
+    """CSV import accepts only credential-free HTTP(S) game URLs."""
+    for url in (
+        "ftp://example.test/game",
+        "https://user:password@example.test/game",
+    ):
+        response = client.post(
+            "/games/import-csv",
+            json={
+                "games": [
+                    {
+                        "name": "Demo",
+                        "provider_name": "Provider",
+                        "url": url,
+                    }
+                ]
+            },
+        )
+        assert response.status_code == 422

@@ -6,8 +6,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Load, selectinload
 
 from app.models import Game, GameProvider, RoiSet, SpinReading
-from app.schemas import GameCreate, GameUpdate, RoiSetCreate
+from app.schemas import GameCreate, GameCsvImportGame, GameUpdate, RoiSetCreate
 from app.services import roi_sets as roi_set_service
+from app.services.balance_formula import DEFAULT_BALANCE_FORMULA
 
 
 async def _ensure_game_provider(db: AsyncSession, provider_id: int) -> None:
@@ -96,6 +97,92 @@ async def create_game(db: AsyncSession, data: GameCreate) -> Game:
     db.add(game)
     await db.commit()
     return await get_game(db, game.id)
+
+
+async def import_games_csv(
+    db: AsyncSession,
+    games: list[GameCsvImportGame],
+) -> tuple[list[tuple[Game, str]], int, int, int]:
+    """Persist CSV games, updating only URLs for matching provider/name pairs.
+
+    Duplicate pairs within one upload use the URL from their last CSV row.
+    """
+    unique_games: list[GameCsvImportGame] = []
+    row_by_key: dict[tuple[str, str], int] = {}
+    for imported_game in games:
+        key = (
+            imported_game.provider_name.casefold(),
+            imported_game.name.casefold(),
+        )
+        row_index = row_by_key.get(key)
+        if row_index is None:
+            row_by_key[key] = len(unique_games)
+            unique_games.append(imported_game)
+        else:
+            unique_games[row_index] = unique_games[row_index].model_copy(
+                update={"url": imported_game.url}
+            )
+
+    providers = list(await db.scalars(select(GameProvider).order_by(GameProvider.id)))
+    providers_by_name: dict[str, GameProvider] = {}
+    for provider in providers:
+        providers_by_name.setdefault(provider.name.casefold(), provider)
+
+    new_providers: dict[str, GameProvider] = {}
+    for imported_game in unique_games:
+        provider_key = imported_game.provider_name.casefold()
+        if provider_key not in providers_by_name and provider_key not in new_providers:
+            new_providers[provider_key] = GameProvider(name=imported_game.provider_name)
+    if new_providers:
+        db.add_all(new_providers.values())
+        await db.flush()
+        providers_by_name.update(new_providers)
+
+    existing_games = list(await db.scalars(select(Game).order_by(Game.id)))
+    games_by_key: dict[tuple[int, str], Game] = {}
+    for game in existing_games:
+        games_by_key.setdefault((game.game_provider_id, game.name.casefold()), game)
+
+    affected_games: list[tuple[Game, str]] = []
+    created = 0
+    updated = 0
+    unchanged = 0
+    for imported_game in unique_games:
+        provider = providers_by_name[imported_game.provider_name.casefold()]
+        key = (provider.id, imported_game.name.casefold())
+        game = games_by_key.get(key)
+        if game is None:
+            game = Game(
+                name=imported_game.name,
+                number_of_spins=1000,
+                spin_wait_seconds=12,
+                url=imported_game.url,
+                game_provider_id=provider.id,
+                balance_check_formula=DEFAULT_BALANCE_FORMULA,
+            )
+            db.add(game)
+            games_by_key[key] = game
+            created += 1
+        elif game.url != imported_game.url:
+            game.url = imported_game.url
+            updated += 1
+        else:
+            unchanged += 1
+        affected_games.append((game, provider.name))
+
+    await db.commit()
+    game_ids = [game.id for game, _ in affected_games]
+    stmt = select(Game).where(Game.id.in_(game_ids)).options(*_game_options())
+    persisted_games = {game.id: game for game in await db.scalars(stmt)}
+    return (
+        [
+            (persisted_games[game.id], provider_name)
+            for game, provider_name in affected_games
+        ],
+        created,
+        updated,
+        unchanged,
+    )
 
 
 async def list_games(
