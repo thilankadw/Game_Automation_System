@@ -7,7 +7,7 @@ import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 
@@ -141,6 +141,72 @@ def test_worker_command_wait_wakes_when_input_arrives() -> None:
     finally:
         receiver.close()
         sender.close()
+
+
+def test_worker_update_relays_stop_reason() -> None:
+    """The API process retains the worker's capture stop reason."""
+    receiver, sender = network_capture.multiprocessing.Pipe()
+    session = NetworkCaptureSession(
+        id="a" * 32,
+        game_id=None,
+        game_name="Demo",
+        url="https://example.test/game",
+        folder=Path("unused"),
+    )
+    worker = SimpleNamespace(connection=receiver, pending_inputs={})
+    sender.send(
+        {
+            "type": "update",
+            "status": "stopped",
+            "record_count": 1,
+            "record_counts": {"GET": 1, "POST": 0, "WS": 0},
+            "log_files": [],
+            "skipped_static": 0,
+            "skipped_noise": 0,
+            "tracker_errors": 0,
+            "warning": None,
+            "error": None,
+            "stop_reason": "preview_idle_timeout",
+            "preview_image": None,
+            "launch_chain": [],
+            "finished_at": datetime.now(UTC),
+        }
+    )
+
+    try:
+        network_capture.NetworkCaptureManager()._drain_worker_messages(
+            session, worker
+        )
+    finally:
+        receiver.close()
+        sender.close()
+
+    assert session.stop_reason == "preview_idle_timeout"
+    assert session.record_count == 1
+
+
+def test_network_capture_logs_stop_reason(
+    tmp_path: Path,
+) -> None:
+    """Capture completion logs include the reason even before browser launch."""
+    session = NetworkCaptureSession(
+        id="b" * 32,
+        game_id=None,
+        game_name="Demo",
+        url="https://example.test/game?session=secret",
+        folder=tmp_path,
+    )
+    session.stop_event.set()
+
+    with patch.object(network_capture.logger, "log") as log:
+        asyncio.run(network_capture.NetworkCaptureManager()._run(session))
+
+    assert session.status == "stopped"
+    assert session.stop_reason == "stop_requested_before_start"
+    log.assert_called_once()
+    assert "stop_reason=%s" in log.call_args.args[1]
+    assert "stop_requested_before_start" in log.call_args.args
+    assert "session=secret" not in log.call_args.args
 
 
 def test_shutdown_closes_browser_and_playwright_driver() -> None:

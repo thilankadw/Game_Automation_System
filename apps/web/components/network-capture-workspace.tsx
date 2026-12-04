@@ -14,20 +14,19 @@ import {
 
 import { Modal } from "@/components/modal";
 import {
-  deleteGameAction,
   deleteNetworkCaptureLogsAction,
+  deleteNetworkCaptureCatalogGameAction,
   deleteNetworkCaptureHistoryAction,
   getNetworkCaptureSessionAction,
-  importGamesCsvAction,
+  importNetworkCaptureCatalogAction,
   startNetworkCaptureAction,
   stopNetworkCaptureAction,
-  updateGameUrlAction,
+  updateNetworkCaptureCatalogGameUrlAction,
 } from "@/lib/actions";
 import type {
   CaptureConfig,
-  Game,
-  GameCsvImportInput,
-  GameProvider,
+  NetworkCaptureCatalogCsvInput,
+  NetworkCaptureCatalogGame,
   NetworkCaptureInput,
   NetworkCaptureSession,
   ScreenshotCaptureInput,
@@ -35,8 +34,7 @@ import type {
 import { formatDateTime } from "@/lib/format";
 
 interface NetworkCaptureWorkspaceProps {
-  games: Game[];
-  providers: GameProvider[];
+  initialCatalogGames: NetworkCaptureCatalogGame[];
   captureConfig: CaptureConfig;
   initialSessions: NetworkCaptureSession[];
   sessionsError: string | null;
@@ -48,7 +46,6 @@ const SAVED_SESSION_STATUSES = ["starting", "running", "stopped", "failed"];
 
 interface ImportedGame {
   id: number;
-  providerId: number;
   name: string;
   providerName: string;
   url: string;
@@ -194,25 +191,20 @@ function statusLabel(session: NetworkCaptureSession): string {
  * Starts interactive, server-side game sessions and provides their saved logs.
  */
 export function NetworkCaptureWorkspace({
-  games,
-  providers,
+  initialCatalogGames,
   captureConfig,
   initialSessions,
   sessionsError,
 }: NetworkCaptureWorkspaceProps) {
   const [sessions, setSessions] = useState(initialSessions);
-  const [csvGames, setCsvGames] = useState<ImportedGame[]>(() => {
-    const providerNames = new Map(
-      providers.map((provider) => [provider.id, provider.name]),
-    );
-    return games.map((game) => ({
+  const [csvGames, setCsvGames] = useState<ImportedGame[]>(() =>
+    initialCatalogGames.map((game) => ({
       id: game.id,
-      providerId: game.game_provider_id,
       name: game.name,
-      providerName: providerNames.get(game.game_provider_id) ?? "Unknown",
+      providerName: game.provider_name,
       url: game.url,
-    }));
-  });
+    })),
+  );
   const [catalogSearch, setCatalogSearch] = useState("");
   const [catalogProviderFilter, setCatalogProviderFilter] = useState("all");
   const [catalogPage, setCatalogPage] = useState(0);
@@ -228,9 +220,6 @@ export function NetworkCaptureWorkspace({
     null,
   );
   const [isDeletingGame, setIsDeletingGame] = useState(false);
-  const [selectedCatalogGameId, setSelectedCatalogGameId] = useState(
-    games.length > 0 ? String(games[0].id) : "",
-  );
   const [activeSearch, setActiveSearch] = useState("");
   const [activeSort, setActiveSort] = useState<"newest" | "oldest">("newest");
   const [activePage, setActivePage] = useState(0);
@@ -445,23 +434,14 @@ export function NetworkCaptureWorkspace({
     }
   };
 
-  const startCatalogGame = () => {
-    const gameId = Number.parseInt(selectedCatalogGameId, 10);
-    if (!Number.isInteger(gameId) || gameId <= 0) {
-      setError("Select a catalog game or import a games CSV.");
-      return;
-    }
-    void start({ game_id: gameId });
-  };
-
   const importCsvFile = async (file: File) => {
     setIsImporting(true);
     setCatalogImportSummary("");
     setError(null);
     try {
       const imported = parseGamesCsv(await file.text());
-      const result = await importGamesCsvAction(
-        imported.map((game): GameCsvImportInput => ({
+      const result = await importNetworkCaptureCatalogAction(
+        imported.map((game): NetworkCaptureCatalogCsvInput => ({
           name: game.name,
           provider_name: game.providerName,
           url: game.url,
@@ -474,7 +454,6 @@ export function NetworkCaptureWorkspace({
 
       const persistedGames = result.games.map((game) => ({
         id: game.id,
-        providerId: game.game_provider_id,
         name: game.name,
         providerName: game.provider_name,
         url: game.url,
@@ -489,7 +468,7 @@ export function NetworkCaptureWorkspace({
         );
       });
       setCatalogImportSummary(
-        `CSV saved: ${result.created} created, ${result.updated} URL updates, ${result.unchanged} unchanged.`,
+        `CSV saved to the network capture catalog: ${result.created} created, ${result.updated} URL updates, ${result.unchanged} unchanged.`,
       );
       setCatalogPage(0);
     } catch (importError) {
@@ -507,7 +486,10 @@ export function NetworkCaptureWorkspace({
     setUpdatingGameId(gameId);
     setError(null);
     try {
-      const result = await updateGameUrlAction(gameId, editingUrl);
+      const result = await updateNetworkCaptureCatalogGameUrlAction(
+        gameId,
+        editingUrl,
+      );
       if (!result.ok) {
         setError(result.error);
         return;
@@ -537,19 +519,15 @@ export function NetworkCaptureWorkspace({
     setIsDeletingGame(true);
     setGameDeletionError(null);
     try {
-      const result = await deleteGameAction(gameDeletionTarget.id);
+      const result = await deleteNetworkCaptureCatalogGameAction(
+        gameDeletionTarget.id,
+      );
       if (!result.ok) {
         setGameDeletionError(result.error);
         return;
       }
       setCsvGames((current) =>
         current.filter((game) => game.id !== gameDeletionTarget.id),
-      );
-      setSelectedCatalogGameId((current) =>
-        current === String(gameDeletionTarget.id)
-          ? csvGames.find((game) => game.id !== gameDeletionTarget.id)
-              ?.id.toString() ?? ""
-          : current,
       );
       setGameDeletionTarget(null);
     } catch (deleteError) {
@@ -803,7 +781,7 @@ export function NetworkCaptureWorkspace({
       game.url.toLowerCase().includes(normalizedCatalogSearch);
     const matchesProvider =
       catalogProviderFilter === "all" ||
-      String(game.providerId) === catalogProviderFilter;
+      game.providerName === catalogProviderFilter;
     return matchesSearch && matchesProvider;
   });
   const catalogTotalPages = Math.max(
@@ -816,13 +794,8 @@ export function NetworkCaptureWorkspace({
     (currentCatalogPage + 1) * catalogPageSize,
   );
   const catalogProviders = Array.from(
-    new Map(
-      csvGames.map((game) => [
-        game.providerId,
-        { id: game.providerId, name: game.providerName },
-      ]),
-    ).values(),
-  ).sort((left, right) => left.name.localeCompare(right.name));
+    new Set(csvGames.map((game) => game.providerName)),
+  ).sort((left, right) => left.localeCompare(right));
 
   const normalizedActiveSearch = activeSearch.trim().toLowerCase();
   const allActiveSessions = sessions.filter((session) =>
@@ -924,22 +897,22 @@ export function NetworkCaptureWorkspace({
           </label>
           {isImporting ? (
             <p className="capture-meta" role="status">
-              Saving CSV games to the database…
+              Saving CSV games to the network capture catalog…
             </p>
           ) : null}
         </div>
         <p className="capture-meta">
-          CSV rows are saved in the game catalog. Re-importing the same
-          provider and game updates only its URL. Cookie and authorization
-          headers are excluded; URLs and payloads may still contain session
-          data.
+          CSV rows are saved in a catalog separate from OCR games. Re-importing
+          the same provider and game updates only its URL. Cookie and
+          authorization headers are excluded; URLs and payloads may still
+          contain session data.
         </p>
       </section>
 
       <section className="card">
         <div className="card-header">
           <div className="card-title-group">
-            <h2 className="card-title">Game catalog</h2>
+            <h2 className="card-title">Network capture catalog</h2>
             <p className="card-subtitle">
               {csvGames.length} saved games. Search, filter by provider, or
               manage game URLs.
@@ -977,8 +950,8 @@ export function NetworkCaptureWorkspace({
             >
               <option value="all">All providers</option>
               {catalogProviders.map((provider) => (
-                <option key={provider.id} value={provider.id}>
-                  {provider.name}
+                <option key={provider} value={provider}>
+                  {provider}
                 </option>
               ))}
             </select>
@@ -1032,10 +1005,8 @@ export function NetworkCaptureWorkspace({
                   const activeSession = sessions.find(
                     (session) =>
                       ACTIVE_STATUSES.has(session.status) &&
-                      (session.game_id === game.id ||
-                        (session.game_id === null &&
-                          session.game_name === game.name &&
-                          session.provider_name === game.providerName)),
+                      session.game_name === game.name &&
+                      session.provider_name === game.providerName,
                   );
                   return (
                     <tr key={game.id}>
@@ -1088,7 +1059,11 @@ export function NetworkCaptureWorkspace({
                                 if (activeSession) {
                                   viewSession(activeSession.id);
                                 } else {
-                                  void start({ game_id: game.id });
+                                  void start({
+                                    game_name: game.name,
+                                    provider_name: game.providerName,
+                                    url: game.url,
+                                  });
                                 }
                               }}
                               type="button"
@@ -1134,7 +1109,7 @@ export function NetworkCaptureWorkspace({
         ) : (
           <p className="network-capture-no-results" role="status">
             {csvGames.length === 0
-              ? "No games are saved yet. Upload a games CSV to add them to the catalog."
+              ? "No network capture games are saved yet. Upload a CSV to add them to this catalog."
               : "No games match these filters. Try changing or clearing the selected filters."}
           </p>
         )}

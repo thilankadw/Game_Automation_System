@@ -15,6 +15,8 @@ import {
   type OcrSpinReadingUpdate,
   type NetworkCaptureSession,
   type NetworkCaptureInput,
+  type NetworkCaptureCatalogCsvInput,
+  type NetworkCaptureCatalogImportResult,
   type RoiCaptureSession,
   type RoiInput,
   type RoiName,
@@ -41,12 +43,14 @@ import {
   getNetworkCaptureSessions,
   deleteNetworkCaptureLogs,
   deleteNetworkCaptureHistory,
+  deleteNetworkCaptureCatalogGame,
   getProvidersPage,
   getRoiCaptureSessions,
   getRoiSets,
   getScreenshotCaptureSession,
   getScreenshotCaptureSessions,
   importGamesCsv,
+  importNetworkCaptureCatalogGamesCsv,
   refreshScreenshotCaptureRois,
   restoreOcrReading,
   startOcrRun,
@@ -62,6 +66,7 @@ import {
   stopScreenshotCapture,
   updateGame,
   updateGameUrl,
+  updateNetworkCaptureCatalogGameUrl,
   updateGameRoiSet,
   updateOcrReading,
   updateProvider,
@@ -76,6 +81,14 @@ export type ScreenshotSessionResult =
 /** Result of starting or refreshing a network capture session. */
 export type NetworkCaptureSessionResult =
   | { ok: true; session: NetworkCaptureSession }
+  | { ok: false; error: string };
+
+export type NetworkCaptureCatalogImportActionResult =
+  | ({ ok: true } & NetworkCaptureCatalogImportResult)
+  | { ok: false; error: string };
+
+export type NetworkCaptureCatalogUrlActionResult =
+  | { ok: true; url: string }
   | { ok: false; error: string };
 
 /** Result of deleting network capture logs while retaining session history. */
@@ -514,6 +527,46 @@ export async function startNetworkCaptureAction(
           "The running API does not include Network Capture routes. Restart the API from apps/api, then try again.",
       };
     }
+    return { ok: false, error: errorMessage(error) };
+  }
+}
+
+/** Import CSV rows into the separate network capture catalog. */
+export async function importNetworkCaptureCatalogAction(
+  games: NetworkCaptureCatalogCsvInput[],
+): Promise<NetworkCaptureCatalogImportActionResult> {
+  try {
+    const result = await importNetworkCaptureCatalogGamesCsv(games);
+    revalidatePath("/network-capture");
+    return { ok: true, ...result };
+  } catch (error) {
+    return { ok: false, error: errorMessage(error) };
+  }
+}
+
+/** Update a game URL in the separate network capture catalog. */
+export async function updateNetworkCaptureCatalogGameUrlAction(
+  gameId: number,
+  url: string,
+): Promise<NetworkCaptureCatalogUrlActionResult> {
+  try {
+    const game = await updateNetworkCaptureCatalogGameUrl(gameId, url);
+    revalidatePath("/network-capture");
+    return { ok: true, url: game.url };
+  } catch (error) {
+    return { ok: false, error: errorMessage(error) };
+  }
+}
+
+/** Delete a game from the separate network capture catalog. */
+export async function deleteNetworkCaptureCatalogGameAction(
+  gameId: number,
+): Promise<ActionResult> {
+  try {
+    await deleteNetworkCaptureCatalogGame(gameId);
+    revalidatePath("/network-capture");
+    return { ok: true };
+  } catch (error) {
     return { ok: false, error: errorMessage(error) };
   }
 }

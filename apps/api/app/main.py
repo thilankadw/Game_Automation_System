@@ -20,6 +20,7 @@ from app.routers import (
     game_providers,
     games,
     network_capture,
+    network_capture_catalog,
     ocr,
     roi_capture,
     roi_sets,
@@ -88,6 +89,7 @@ app.include_router(game_catalog.router)
 app.include_router(game_providers.router)
 app.include_router(games.router)
 app.include_router(network_capture.router)
+app.include_router(network_capture_catalog.router)
 app.include_router(roi_sets.router)
 app.include_router(roi_capture.router)
 app.include_router(screenshot_capture.router)

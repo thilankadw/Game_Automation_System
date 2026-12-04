@@ -55,6 +55,7 @@ _MAX_LOG_BYTES = 256 * 1024 * 1024
 _MAX_BODY_BYTES = 2 * 1024 * 1024
 _SUMMARY_EVERY_SECONDS = 300
 _SESSION_ID_RE = re.compile(r"^[a-f0-9]{32}$")
+_URL_IN_ERROR_RE = re.compile(r"https?://[^\s\"'<>]+", re.IGNORECASE)
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _WINDOWS_RESERVED_NAMES = {
     "CON",
@@ -134,6 +135,7 @@ class NetworkCaptureSession:
     record_count: int = 0
     error: str | None = None
     warning: str | None = None
+    stop_reason: str | None = field(default=None, repr=False)
     preview_image: bytes | None = field(default=None, repr=False)
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     finished_at: datetime | None = None
@@ -188,6 +190,13 @@ async def _wait_for_worker_command(connection: Connection) -> bool:
     return await asyncio.to_thread(
         connection.poll, _PREVIEW_REFRESH_SECONDS
     )
+
+
+def _redact_urls(value: str | None) -> str:
+    """Keep URLs and their potentially sensitive query strings out of logs."""
+    if value is None:
+        return ""
+    return _URL_IN_ERROR_RE.sub("<url>", value)
 
 
 class NetworkCaptureManager:
@@ -440,6 +449,13 @@ class NetworkCaptureManager:
         finally:
             await asyncio.to_thread(worker.process.join, 15)
             if worker.process.is_alive():
+                logger.error(
+                    "Network capture worker did not exit after stop "
+                    "session_id=%s pid=%s status=%s",
+                    session.id,
+                    worker.process.pid,
+                    session.status,
+                )
                 worker.process.terminate()
                 await asyncio.to_thread(worker.process.join)
             try:
@@ -449,12 +465,26 @@ class NetworkCaptureManager:
                 pass
             if session.status in {"starting", "running"}:
                 session.status = "failed"
+                session.stop_reason = "worker_exited_without_final_state"
                 session.error = (
                     "The capture worker exited without reporting a final state "
                     f"(exit code {worker.process.exitcode})."
                 )
             if session.finished_at is None:
                 session.finished_at = datetime.now(UTC)
+            logger.info(
+                "Network capture worker exited session_id=%s status=%s "
+                "stop_reason=%s exit_code=%s records=%s record_counts=%s "
+                "tracker_errors=%s error=%s",
+                session.id,
+                session.status,
+                session.stop_reason or "not_reported",
+                worker.process.exitcode,
+                session.record_count,
+                session.record_counts,
+                session.tracker_errors,
+                _redact_urls(session.error),
+            )
             self._write_summary(session)
             self._write_manifest(session)
             for future in worker.pending_inputs.values():
@@ -491,6 +521,7 @@ class NetworkCaptureManager:
                 session.tracker_errors = message["tracker_errors"]
                 session.warning = message["warning"]
                 session.error = message["error"]
+                session.stop_reason = message.get("stop_reason")
                 session.preview_image = message["preview_image"]
                 session.launch_chain = message["launch_chain"]
                 session.finished_at = message["finished_at"]
@@ -1025,9 +1056,11 @@ class NetworkCaptureManager:
         """Launch one game, capture its traffic, and relay worker updates."""
         context: BrowserContext | None = None
         last_manifest_write = 0.0
+        stop_reason = "startup_failed"
         try:
             if session.stop_event.is_set():
                 session.status = "stopped"
+                stop_reason = "stop_requested_before_start"
                 return
             browser = await self._ensure_browser()
             width, height = viewport_size()
@@ -1056,6 +1089,7 @@ class NetworkCaptureManager:
                     status_code=status.HTTP_504_GATEWAY_TIMEOUT,
                     detail=f"Timed out while loading the game: {exc}",
                 ) from exc
+            stop_reason = "running"
 
             while not session.stop_event.is_set():
                 if worker_connection is not None:
@@ -1068,12 +1102,14 @@ class NetworkCaptureManager:
                     self._select_open_page(session)
                 if session.page is None:
                     session.status = "stopped"
+                    stop_reason = "no_open_browser_pages"
                     break
                 idle_seconds = (
                     datetime.now(UTC) - session.last_preview_access
                 ).total_seconds()
                 if idle_seconds > _PREVIEW_IDLE_TIMEOUT_SECONDS:
                     session.status = "stopped"
+                    stop_reason = "preview_idle_timeout"
                     break
                 try:
                     session.preview_image = await session.page.screenshot(
@@ -1101,21 +1137,34 @@ class NetworkCaptureManager:
                         continue
             if session.status == "running":
                 session.status = "stopped"
+            if session.stop_event.is_set():
+                stop_reason = session.stop_reason or "stop_requested"
         except asyncio.CancelledError:
             session.status = "stopped"
+            stop_reason = "worker_task_cancelled"
             raise
         except HTTPException as exc:
             session.status = "failed"
             session.error = str(exc.detail)
+            stop_reason = f"http_error_{exc.status_code}"
         except PlaywrightError as exc:
             session.status = "failed"
             session.error = f"Browser error: {exc}"
-        except Exception as exc:
+            stop_reason = "playwright_error"
+        except Exception as exc:  # noqa: BLE001 - mark unexpected worker failures.
             session.status = "failed"
             session.error = str(exc) or exc.__class__.__name__
-            logger.exception("Network capture %s failed", session.id)
+            stop_reason = "unexpected_error"
+            logger.error(
+                "Network capture raised an unexpected error "
+                "session_id=%s error_type=%s error=%s",
+                session.id,
+                exc.__class__.__name__,
+                _redact_urls(session.error),
+            )
         finally:
             session.finished_at = datetime.now(UTC)
+            session.stop_reason = stop_reason
             pending_tasks = {
                 task for task in session.response_tasks if not task.done()
             }
@@ -1134,6 +1183,35 @@ class NetworkCaptureManager:
                     self._set_warning(session, f"Could not close browser context: {exc}")
             session.context = None
             session.page = None
+            logger.log(
+                logging.ERROR if session.status == "failed" else logging.INFO,
+                "Network capture finished session_id=%s status=%s "
+                "stop_reason=%s duration_seconds=%.2f records=%s "
+                "record_counts=%s skipped_static=%s skipped_noise=%s "
+                "tracker_errors=%s pending_response_tasks=%s error_type=%s "
+                "error=%s warning=%s",
+                session.id,
+                session.status,
+                stop_reason,
+                (session.finished_at - session.created_at).total_seconds(),
+                session.record_count,
+                session.record_counts,
+                session.skipped_static,
+                session.skipped_noise,
+                session.tracker_errors,
+                len(pending_tasks),
+                (
+                    "HTTPException"
+                    if stop_reason.startswith("http_error_")
+                    else "PlaywrightError"
+                    if stop_reason == "playwright_error"
+                    else "UnexpectedError"
+                    if stop_reason == "unexpected_error"
+                    else None
+                ),
+                _redact_urls(session.error),
+                _redact_urls(session.warning),
+            )
             self._write_summary(session)
             self._write_manifest(session)
             self._send_worker_update(session, worker_connection)
@@ -1160,6 +1238,7 @@ class NetworkCaptureManager:
                 "tracker_errors": session.tracker_errors,
                 "warning": session.warning,
                 "error": session.error,
+                "stop_reason": session.stop_reason,
                 "preview_image": session.preview_image,
                 "launch_chain": list(session.launch_chain),
                 "finished_at": session.finished_at,
@@ -1176,6 +1255,13 @@ class NetworkCaptureManager:
         try:
             connection.send(message)
         except (BrokenPipeError, EOFError, OSError, ValueError):
+            session.stop_reason = "worker_api_pipe_closed"
+            logger.warning(
+                "Network capture could not send worker update "
+                "session_id=%s reason=%s",
+                session.id,
+                session.stop_reason,
+            )
             session.stop_event.set()
 
     async def _process_worker_commands(
@@ -1188,9 +1274,19 @@ class NetworkCaptureManager:
             try:
                 message = connection.recv()
             except (EOFError, OSError, ValueError):
+                session.stop_reason = "worker_command_pipe_closed"
+                logger.warning(
+                    "Network capture command pipe closed session_id=%s",
+                    session.id,
+                )
                 session.stop_event.set()
                 return
             if message["type"] == "stop":
+                session.stop_reason = "stop_requested"
+                logger.info(
+                    "Network capture stop command received session_id=%s",
+                    session.id,
+                )
                 session.stop_event.set()
             elif message["type"] == "touch":
                 session.last_preview_access = datetime.now(UTC)
@@ -1740,10 +1836,23 @@ class NetworkCaptureManager:
         try:
             self._send_worker_command(worker, {"type": "stop"})
         except (BrokenPipeError, EOFError, OSError, ValueError) as exc:
+            logger.exception(
+                "Could not send stop command to network capture worker "
+                "session_id=%s",
+                session_id,
+            )
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="The game worker is not available.",
             ) from exc
+        logger.info(
+            "Network capture stop requested session_id=%s status=%s "
+            "records=%s record_counts=%s",
+            session.id,
+            session.status,
+            session.record_count,
+            session.record_counts,
+        )
         if session.task is not None:
             await session.task
 
