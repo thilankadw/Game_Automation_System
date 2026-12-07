@@ -95,6 +95,29 @@ export interface GameCsvImportInput {
   url: string;
 }
 
+/** A game stored only for network capture, separate from the OCR catalog. */
+export interface NetworkCaptureCatalogGame {
+  id: number;
+  name: string;
+  provider_name: string;
+  url: string;
+}
+
+/** One row to import into the network capture catalog. */
+export interface NetworkCaptureCatalogCsvInput {
+  name: string;
+  provider_name: string;
+  url: string;
+}
+
+/** Summary returned when network capture CSV rows are imported. */
+export interface NetworkCaptureCatalogImportResult {
+  created: number;
+  updated: number;
+  unchanged: number;
+  games: NetworkCaptureCatalogGame[];
+}
+
 /** Fields accepted when creating or updating a game. */
 export interface GameInput {
   name: string;
@@ -148,6 +171,7 @@ export interface NetworkCaptureSession {
   log_files: string[];
   logs_deleted: boolean;
   preview_available: boolean;
+  desktop_available: boolean;
   created_at: string;
   finished_at: string | null;
   reused: boolean;
@@ -626,6 +650,49 @@ export function startNetworkCapture(
     method: "POST",
     body: JSON.stringify(input),
     signal: AbortSignal.timeout(60000),
+  });
+}
+
+/** List the MITM-only game catalog. */
+export function getNetworkCaptureCatalogGames(): Promise<
+  NetworkCaptureCatalogGame[]
+> {
+  return request<NetworkCaptureCatalogGame[]>("/network-capture/games");
+}
+
+/** Import CSV rows into the MITM-only game catalog. */
+export function importNetworkCaptureCatalogGamesCsv(
+  games: NetworkCaptureCatalogCsvInput[],
+): Promise<NetworkCaptureCatalogImportResult> {
+  return request<NetworkCaptureCatalogImportResult>(
+    "/network-capture/games/import-csv",
+    {
+      method: "POST",
+      body: JSON.stringify({ games }),
+    },
+  );
+}
+
+/** Update a game URL in the MITM-only game catalog. */
+export function updateNetworkCaptureCatalogGameUrl(
+  gameId: number,
+  url: string,
+): Promise<NetworkCaptureCatalogGame> {
+  return request<NetworkCaptureCatalogGame>(
+    `/network-capture/games/${gameId}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ url }),
+    },
+  );
+}
+
+/** Delete a game from the MITM-only game catalog. */
+export function deleteNetworkCaptureCatalogGame(
+  gameId: number,
+): Promise<void> {
+  return request<void>(`/network-capture/games/${gameId}`, {
+    method: "DELETE",
   });
 }
 

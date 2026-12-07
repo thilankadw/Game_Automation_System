@@ -29,6 +29,13 @@ from app.schemas.network_capture import (
     NetworkCaptureSessionRead,
     NetworkCaptureSessionsDelete,
 )
+from app.schemas.network_capture_catalog import (
+    NetworkCaptureCatalogGameCsvRow,
+    NetworkCaptureCatalogGameImportRequest,
+    NetworkCaptureCatalogGameImportResult,
+    NetworkCaptureCatalogGameRead,
+    NetworkCaptureCatalogGameUrlUpdate,
+)
 from app.schemas.ocr import (
     OcrBalanceCheckItemRead,
     OcrBalanceCheckRead,
@@ -77,6 +84,11 @@ __all__ = [
     "GameProviderUpdate",
     "GameRead",
     "GameUpdate",
+    "NetworkCaptureCatalogGameCsvRow",
+    "NetworkCaptureCatalogGameImportRequest",
+    "NetworkCaptureCatalogGameImportResult",
+    "NetworkCaptureCatalogGameRead",
+    "NetworkCaptureCatalogGameUrlUpdate",
     "NetworkCaptureLogsDelete",
     "NetworkCaptureSessionCreate",
     "NetworkCaptureSessionRead",

@@ -13,21 +13,21 @@ import {
 } from "react";
 
 import { Modal } from "@/components/modal";
+import { NetworkCaptureDesktopViewer } from "@/components/network-capture-desktop-viewer";
 import {
-  deleteGameAction,
   deleteNetworkCaptureLogsAction,
+  deleteNetworkCaptureCatalogGameAction,
   deleteNetworkCaptureHistoryAction,
   getNetworkCaptureSessionAction,
-  importGamesCsvAction,
+  importNetworkCaptureCatalogAction,
   startNetworkCaptureAction,
   stopNetworkCaptureAction,
-  updateGameUrlAction,
+  updateNetworkCaptureCatalogGameUrlAction,
 } from "@/lib/actions";
 import type {
   CaptureConfig,
-  Game,
-  GameCsvImportInput,
-  GameProvider,
+  NetworkCaptureCatalogCsvInput,
+  NetworkCaptureCatalogGame,
   NetworkCaptureInput,
   NetworkCaptureSession,
   ScreenshotCaptureInput,
@@ -35,8 +35,7 @@ import type {
 import { formatDateTime } from "@/lib/format";
 
 interface NetworkCaptureWorkspaceProps {
-  games: Game[];
-  providers: GameProvider[];
+  initialCatalogGames: NetworkCaptureCatalogGame[];
   captureConfig: CaptureConfig;
   initialSessions: NetworkCaptureSession[];
   sessionsError: string | null;
@@ -44,12 +43,10 @@ interface NetworkCaptureWorkspaceProps {
 
 const ACTIVE_STATUSES = new Set(["starting", "running"]);
 const STATUS_POLL_MS = 1500;
-const PREVIEW_POLL_MS = 500;
 const SAVED_SESSION_STATUSES = ["starting", "running", "stopped", "failed"];
 
 interface ImportedGame {
   id: number;
-  providerId: number;
   name: string;
   providerName: string;
   url: string;
@@ -195,25 +192,20 @@ function statusLabel(session: NetworkCaptureSession): string {
  * Starts interactive, server-side game sessions and provides their saved logs.
  */
 export function NetworkCaptureWorkspace({
-  games,
-  providers,
+  initialCatalogGames,
   captureConfig,
   initialSessions,
   sessionsError,
 }: NetworkCaptureWorkspaceProps) {
   const [sessions, setSessions] = useState(initialSessions);
-  const [csvGames, setCsvGames] = useState<ImportedGame[]>(() => {
-    const providerNames = new Map(
-      providers.map((provider) => [provider.id, provider.name]),
-    );
-    return games.map((game) => ({
+  const [csvGames, setCsvGames] = useState<ImportedGame[]>(() =>
+    initialCatalogGames.map((game) => ({
       id: game.id,
-      providerId: game.game_provider_id,
       name: game.name,
-      providerName: providerNames.get(game.game_provider_id) ?? "Unknown",
+      providerName: game.provider_name,
       url: game.url,
-    }));
-  });
+    })),
+  );
   const [catalogSearch, setCatalogSearch] = useState("");
   const [catalogProviderFilter, setCatalogProviderFilter] = useState("all");
   const [catalogPage, setCatalogPage] = useState(0);
@@ -229,9 +221,6 @@ export function NetworkCaptureWorkspace({
     null,
   );
   const [isDeletingGame, setIsDeletingGame] = useState(false);
-  const [selectedCatalogGameId, setSelectedCatalogGameId] = useState(
-    games.length > 0 ? String(games[0].id) : "",
-  );
   const [activeSearch, setActiveSearch] = useState("");
   const [activeSort, setActiveSort] = useState<"newest" | "oldest">("newest");
   const [activePage, setActivePage] = useState(0);
@@ -245,7 +234,10 @@ export function NetworkCaptureWorkspace({
   const [savedStatusFilter, setSavedStatusFilter] = useState("all");
   const [savedPage, setSavedPage] = useState(0);
   const [savedPageSize, setSavedPageSize] = useState(10);
-  const [previewFrame, setPreviewFrame] = useState(0);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [desktopFallbackSessionId, setDesktopFallbackSessionId] = useState<
+    string | null
+  >(null);
   const [error, setError] = useState<string | null>(sessionsError);
   const [deletionTarget, setDeletionTarget] =
     useState<HistoryDeletionTarget | null>(null);
@@ -254,6 +246,9 @@ export function NetworkCaptureWorkspace({
   const [isStarting, setIsStarting] = useState(false);
   const [isStopping, setIsStopping] = useState(false);
   const previewViewportRef = useRef<HTMLDivElement>(null);
+  const previewObjectUrlRef = useRef<string | null>(null);
+  const streamSocketRef = useRef<WebSocket | null>(null);
+  const inputSequenceRef = useRef(0);
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
   const lifecycleGenerationRef = useRef(0);
@@ -263,6 +258,13 @@ export function NetworkCaptureWorkspace({
   const isActive = selectedSession
     ? ACTIVE_STATUSES.has(selectedSession.status)
     : false;
+  const showDesktop = Boolean(
+    selectedSession?.desktop_available &&
+      desktopFallbackSessionId !== selectedSessionId,
+  );
+  const markDesktopUnavailable = useCallback((sessionId: string) => {
+    setDesktopFallbackSessionId(sessionId);
+  }, []);
 
   useEffect(() => {
     const generation = ++lifecycleGenerationRef.current;
@@ -325,14 +327,101 @@ export function NetworkCaptureWorkspace({
   }, [hasActiveSessions, refreshSessions]);
 
   useEffect(() => {
-    if (!isActive) {
+    const releasePreview = () => {
+      if (previewObjectUrlRef.current) {
+        URL.revokeObjectURL(previewObjectUrlRef.current);
+        previewObjectUrlRef.current = null;
+      }
+    };
+    const clearPreview = () => {
+      releasePreview();
+      setPreviewUrl(null);
+    };
+
+    if (!selectedSessionId || !isActive || showDesktop) {
+      clearPreview();
       return;
     }
-    const interval = window.setInterval(() => {
-      setPreviewFrame((frame) => frame + 1);
-    }, PREVIEW_POLL_MS);
-    return () => window.clearInterval(interval);
-  }, [isActive]);
+
+    clearPreview();
+    let disposed = false;
+    let reconnectTimer: number | null = null;
+    let socket: WebSocket | null = null;
+
+    const connect = () => {
+      if (disposed) {
+        return;
+      }
+      const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+      socket = new WebSocket(
+        `${protocol}//${window.location.host}/network-capture-preview/${encodeURIComponent(selectedSessionId)}/stream`,
+      );
+      socket.binaryType = "blob";
+      streamSocketRef.current = socket;
+
+      socket.onmessage = (event: MessageEvent<string | Blob>) => {
+        if (typeof event.data === "string") {
+          try {
+            const message = JSON.parse(event.data) as {
+              type?: string;
+              ok?: boolean;
+              error?: string;
+            };
+            if (message.type === "input_result" && message.ok === false) {
+              setError(`Could not forward game input: ${message.error ?? "Unknown error"}`);
+            } else if (message.type === "error") {
+              setError(message.error ?? "The live game connection returned an error.");
+            }
+          } catch (messageError) {
+            setError(
+              messageError instanceof Error
+                ? `Could not read the live game response: ${messageError.message}`
+                : "Could not read the live game response.",
+            );
+          }
+          return;
+        }
+
+        if (previewObjectUrlRef.current) {
+          URL.revokeObjectURL(previewObjectUrlRef.current);
+        }
+        const nextUrl = URL.createObjectURL(event.data);
+        previewObjectUrlRef.current = nextUrl;
+        setPreviewUrl(nextUrl);
+      };
+
+      socket.onerror = () => {
+        setError("Could not connect to the live game preview.");
+      };
+      socket.onclose = (event) => {
+        if (streamSocketRef.current === socket) {
+          streamSocketRef.current = null;
+        }
+        if (disposed) {
+          return;
+        }
+        clearPreview();
+        if (event.code === 1000 || event.code === 4404 || event.code === 4409) {
+          return;
+        }
+        setError("The live preview connection was interrupted. Reconnecting…");
+        reconnectTimer = window.setTimeout(connect, 1000);
+      };
+    };
+
+    connect();
+    return () => {
+      disposed = true;
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+      }
+      if (streamSocketRef.current === socket) {
+        streamSocketRef.current = null;
+      }
+      socket?.close(1000);
+      releasePreview();
+    };
+  }, [isActive, selectedSessionId, showDesktop]);
 
   const start = async (input: NetworkCaptureInput) => {
     setError(null);
@@ -356,23 +445,14 @@ export function NetworkCaptureWorkspace({
     }
   };
 
-  const startCatalogGame = () => {
-    const gameId = Number.parseInt(selectedCatalogGameId, 10);
-    if (!Number.isInteger(gameId) || gameId <= 0) {
-      setError("Select a catalog game or import a games CSV.");
-      return;
-    }
-    void start({ game_id: gameId });
-  };
-
   const importCsvFile = async (file: File) => {
     setIsImporting(true);
     setCatalogImportSummary("");
     setError(null);
     try {
       const imported = parseGamesCsv(await file.text());
-      const result = await importGamesCsvAction(
-        imported.map((game): GameCsvImportInput => ({
+      const result = await importNetworkCaptureCatalogAction(
+        imported.map((game): NetworkCaptureCatalogCsvInput => ({
           name: game.name,
           provider_name: game.providerName,
           url: game.url,
@@ -385,7 +465,6 @@ export function NetworkCaptureWorkspace({
 
       const persistedGames = result.games.map((game) => ({
         id: game.id,
-        providerId: game.game_provider_id,
         name: game.name,
         providerName: game.provider_name,
         url: game.url,
@@ -400,7 +479,7 @@ export function NetworkCaptureWorkspace({
         );
       });
       setCatalogImportSummary(
-        `CSV saved: ${result.created} created, ${result.updated} URL updates, ${result.unchanged} unchanged.`,
+        `CSV saved to the network capture catalog: ${result.created} created, ${result.updated} URL updates, ${result.unchanged} unchanged.`,
       );
       setCatalogPage(0);
     } catch (importError) {
@@ -418,7 +497,10 @@ export function NetworkCaptureWorkspace({
     setUpdatingGameId(gameId);
     setError(null);
     try {
-      const result = await updateGameUrlAction(gameId, editingUrl);
+      const result = await updateNetworkCaptureCatalogGameUrlAction(
+        gameId,
+        editingUrl,
+      );
       if (!result.ok) {
         setError(result.error);
         return;
@@ -448,19 +530,15 @@ export function NetworkCaptureWorkspace({
     setIsDeletingGame(true);
     setGameDeletionError(null);
     try {
-      const result = await deleteGameAction(gameDeletionTarget.id);
+      const result = await deleteNetworkCaptureCatalogGameAction(
+        gameDeletionTarget.id,
+      );
       if (!result.ok) {
         setGameDeletionError(result.error);
         return;
       }
       setCsvGames((current) =>
         current.filter((game) => game.id !== gameDeletionTarget.id),
-      );
-      setSelectedCatalogGameId((current) =>
-        current === String(gameDeletionTarget.id)
-          ? csvGames.find((game) => game.id !== gameDeletionTarget.id)
-              ?.id.toString() ?? ""
-          : current,
       );
       setGameDeletionTarget(null);
     } catch (deleteError) {
@@ -565,39 +643,22 @@ export function NetworkCaptureWorkspace({
   };
 
   const sendInput = useCallback(
-    async (input: ScreenshotCaptureInput) => {
+    (input: ScreenshotCaptureInput) => {
       if (!selectedSessionId || !isActive) {
         return;
       }
-      try {
-        const response = await fetch(
-          `/network-capture-preview/${encodeURIComponent(selectedSessionId)}/input`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(input),
-            cache: "no-store",
-          },
-        );
-        if (!response.ok) {
-          let detail = response.statusText || `HTTP ${response.status}`;
-          try {
-            const body = (await response.json()) as { detail?: unknown };
-            if (typeof body.detail === "string") {
-              detail = body.detail;
-            }
-          } catch {
-            // Use the HTTP status when the proxy returns a non-JSON error.
-          }
-          setError(`Could not forward game input: ${detail}`);
-        }
-      } catch (inputError) {
-        setError(
-          inputError instanceof Error
-            ? `Could not forward game input: ${inputError.message}`
-            : "Could not forward game input.",
-        );
+      const socket = streamSocketRef.current;
+      if (!socket || socket.readyState !== WebSocket.OPEN) {
+        setError("The live game connection is not ready for input.");
+        return;
       }
+      socket.send(
+        JSON.stringify({
+          type: "input",
+          id: ++inputSequenceRef.current,
+          payload: input,
+        }),
+      );
     },
     [isActive, selectedSessionId],
   );
@@ -722,10 +783,6 @@ export function NetworkCaptureWorkspace({
     };
   }, [isActive, selectedSessionId, sendInput]);
 
-  const previewUrl =
-    selectedSession?.preview_available && isActive
-      ? `/network-capture-preview/${encodeURIComponent(selectedSession.id)}/preview?frame=${previewFrame}`
-      : null;
   const normalizedCatalogSearch = catalogSearch.trim().toLowerCase();
   const matchingCatalogGames = csvGames.filter((game) => {
     const matchesSearch =
@@ -735,7 +792,7 @@ export function NetworkCaptureWorkspace({
       game.url.toLowerCase().includes(normalizedCatalogSearch);
     const matchesProvider =
       catalogProviderFilter === "all" ||
-      String(game.providerId) === catalogProviderFilter;
+      game.providerName === catalogProviderFilter;
     return matchesSearch && matchesProvider;
   });
   const catalogTotalPages = Math.max(
@@ -748,13 +805,8 @@ export function NetworkCaptureWorkspace({
     (currentCatalogPage + 1) * catalogPageSize,
   );
   const catalogProviders = Array.from(
-    new Map(
-      csvGames.map((game) => [
-        game.providerId,
-        { id: game.providerId, name: game.providerName },
-      ]),
-    ).values(),
-  ).sort((left, right) => left.name.localeCompare(right.name));
+    new Set(csvGames.map((game) => game.providerName)),
+  ).sort((left, right) => left.localeCompare(right));
 
   const normalizedActiveSearch = activeSearch.trim().toLowerCase();
   const allActiveSessions = sessions.filter((session) =>
@@ -826,7 +878,6 @@ export function NetworkCaptureWorkspace({
 
   const viewSession = (sessionId: string) => {
     setSelectedSessionId(sessionId);
-    setPreviewFrame((frame) => frame + 1);
     window.requestAnimationFrame(() => {
       document
         .getElementById("network-capture-live-preview")
@@ -857,22 +908,22 @@ export function NetworkCaptureWorkspace({
           </label>
           {isImporting ? (
             <p className="capture-meta" role="status">
-              Saving CSV games to the database…
+              Saving CSV games to the network capture catalog…
             </p>
           ) : null}
         </div>
         <p className="capture-meta">
-          CSV rows are saved in the game catalog. Re-importing the same
-          provider and game updates only its URL. Cookie and authorization
-          headers are excluded; URLs and payloads may still contain session
-          data.
+          CSV rows are saved in a catalog separate from OCR games. Re-importing
+          the same provider and game updates only its URL. Cookie and
+          authorization headers are excluded; URLs and payloads may still
+          contain session data.
         </p>
       </section>
 
       <section className="card">
         <div className="card-header">
           <div className="card-title-group">
-            <h2 className="card-title">Game catalog</h2>
+            <h2 className="card-title">Network capture catalog</h2>
             <p className="card-subtitle">
               {csvGames.length} saved games. Search, filter by provider, or
               manage game URLs.
@@ -910,8 +961,8 @@ export function NetworkCaptureWorkspace({
             >
               <option value="all">All providers</option>
               {catalogProviders.map((provider) => (
-                <option key={provider.id} value={provider.id}>
-                  {provider.name}
+                <option key={provider} value={provider}>
+                  {provider}
                 </option>
               ))}
             </select>
@@ -965,10 +1016,8 @@ export function NetworkCaptureWorkspace({
                   const activeSession = sessions.find(
                     (session) =>
                       ACTIVE_STATUSES.has(session.status) &&
-                      (session.game_id === game.id ||
-                        (session.game_id === null &&
-                          session.game_name === game.name &&
-                          session.provider_name === game.providerName)),
+                      session.game_name === game.name &&
+                      session.provider_name === game.providerName,
                   );
                   return (
                     <tr key={game.id}>
@@ -1021,7 +1070,11 @@ export function NetworkCaptureWorkspace({
                                 if (activeSession) {
                                   viewSession(activeSession.id);
                                 } else {
-                                  void start({ game_id: game.id });
+                                  void start({
+                                    game_name: game.name,
+                                    provider_name: game.providerName,
+                                    url: game.url,
+                                  });
                                 }
                               }}
                               type="button"
@@ -1067,7 +1120,7 @@ export function NetworkCaptureWorkspace({
         ) : (
           <p className="network-capture-no-results" role="status">
             {csvGames.length === 0
-              ? "No games are saved yet. Upload a games CSV to add them to the catalog."
+              ? "No network capture games are saved yet. Upload a CSV to add them to this catalog."
               : "No games match these filters. Try changing or clearing the selected filters."}
           </p>
         )}
@@ -1156,29 +1209,40 @@ export function NetworkCaptureWorkspace({
 
           {isActive ? (
             <figure className="capture-screen-browser">
-              <div
-                aria-label="Interactive game preview"
-                className="capture-browser-viewport network-capture-browser-viewport"
-                onClick={forwardClick}
-                onKeyDown={forwardKey}
-                ref={previewViewportRef}
-                role="application"
-                style={{
-                  aspectRatio: `${captureConfig.width} / ${captureConfig.height}`,
-                }}
-                tabIndex={0}
-              >
-                {previewUrl ? (
-                  <img alt="" src={previewUrl} />
-                ) : (
-                  <div className="capture-screen-placeholder">
-                    Waiting for the game preview…
-                  </div>
-                )}
-              </div>
+              {showDesktop ? (
+                <NetworkCaptureDesktopViewer
+                  key={selectedSession.id}
+                  onUnavailable={markDesktopUnavailable}
+                  sessionId={selectedSession.id}
+                />
+              ) : (
+                <div
+                  aria-label="Interactive game preview"
+                  className="capture-browser-viewport network-capture-browser-viewport"
+                  onClick={forwardClick}
+                  onKeyDown={forwardKey}
+                  ref={previewViewportRef}
+                  role="application"
+                  style={{
+                    aspectRatio: `${captureConfig.width} / ${captureConfig.height}`,
+                  }}
+                  tabIndex={0}
+                >
+                  {previewUrl ? (
+                    <img alt="" src={previewUrl} />
+                  ) : (
+                    <div className="capture-screen-placeholder">
+                      Waiting for the game preview…
+                    </div>
+                  )}
+                </div>
+              )}
               <figcaption>
-                Click and scroll the live preview to interact with the game.
-                Keyboard input is forwarded while the preview is focused.
+                {showDesktop
+                  ? "Full server browser view. Use Chrome's window controls and interact directly with the remote browser."
+                  : desktopFallbackSessionId === selectedSession.id
+                    ? "The full browser view disconnected. Interacting with the game preview instead."
+                    : "Click and scroll the live preview to interact with the game. Keyboard input is forwarded while the preview is focused."}
               </figcaption>
             </figure>
           ) : (
