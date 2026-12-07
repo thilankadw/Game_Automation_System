@@ -89,6 +89,7 @@ class NetworkCaptureSessionRead(BaseModel):
     log_files: list[str] = Field(default_factory=list)
     logs_deleted: bool = False
     preview_available: bool
+    desktop_available: bool = False
     created_at: datetime
     finished_at: datetime | None
     reused: bool = False

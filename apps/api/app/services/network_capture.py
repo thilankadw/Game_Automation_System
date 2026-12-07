@@ -7,6 +7,7 @@ import base64
 import json
 import logging
 import multiprocessing
+import os
 import re
 import shutil
 import threading
@@ -41,6 +42,10 @@ from app.models.game_provider import GameProvider
 from app.schemas.screenshot_capture import ScreenshotCaptureInput
 from app.services import games as game_service
 from app.services.browser import LAUNCH_ARGS, headless, viewport_size
+from app.services.network_capture_desktop import (
+    NetworkCaptureDesktop,
+    start_network_capture_desktop,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -137,6 +142,7 @@ class NetworkCaptureSession:
     warning: str | None = None
     stop_reason: str | None = field(default=None, repr=False)
     preview_image: bytes | None = field(default=None, repr=False)
+    desktop_port: int | None = field(default=None, repr=False)
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     finished_at: datetime | None = None
     last_preview_access: datetime = field(
@@ -174,6 +180,11 @@ class NetworkCaptureSession:
         """Return whether a current browser preview frame is available."""
         return self.preview_image is not None
 
+    @property
+    def desktop_available(self) -> bool:
+        """Return whether this live session has an isolated remote desktop."""
+        return self.desktop_port is not None
+
 
 @dataclass
 class NetworkCaptureWorker:
@@ -205,14 +216,21 @@ class NetworkCaptureManager:
     def __init__(self) -> None:
         self._playwright: Playwright | None = None
         self._browser: Browser | None = None
+        self._browser_display: str | None = None
         self._sessions: dict[str, NetworkCaptureSession] = {}
         self._session_folders: dict[str, Path] = {}
         self._workers: dict[str, NetworkCaptureWorker] = {}
         self._browser_lock = asyncio.Lock()
         self._session_lock = asyncio.Lock()
 
-    async def _ensure_browser(self) -> Browser:
-        """Return this worker's Playwright browser, launching it if needed."""
+    async def _ensure_browser(self, display: str | None = None) -> Browser:
+        """Return this worker's Playwright browser, launching it if needed.
+
+        Args:
+            display: X11 display owned by this capture. When set, Chrome is
+                launched explicitly on that display so x11vnc streams the same
+                screen the browser is drawn on.
+        """
         async with self._browser_lock:
             if self._playwright is None:
                 try:
@@ -226,21 +244,42 @@ class NetworkCaptureManager:
                         ),
                     ) from exc
 
-            if self._browser is not None and self._browser.is_connected():
+            if (
+                self._browser is not None
+                and self._browser.is_connected()
+                and self._browser_display == display
+            ):
                 return self._browser
 
+            if self._browser is not None:
+                # A browser created before the private display existed would
+                # keep drawing on the old screen while noVNC watches the new one.
+                await self._browser.close()
+                self._browser = None
+
+            launch_env = os.environ.copy()
+            if display is not None:
+                launch_env["DISPLAY"] = display
+            launch_headless = False if display is not None else headless()
+            logger.info(
+                "Launching network capture browser display=%s headless=%s",
+                display,
+                launch_headless,
+            )
             try:
                 self._browser = await self._playwright.chromium.launch(
                     channel="chrome",
-                    headless=headless(),
+                    headless=launch_headless,
                     args=list(LAUNCH_ARGS),
                     ignore_default_args=["--enable-automation"],
+                    env=launch_env,
                 )
             except PlaywrightError as exc:
                 raise HTTPException(
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                     detail=f"Could not launch Google Chrome: {exc}",
                 ) from exc
+            self._browser_display = display
             return self._browser
 
     async def start_session(
@@ -523,6 +562,7 @@ class NetworkCaptureManager:
                 session.error = message["error"]
                 session.stop_reason = message.get("stop_reason")
                 session.preview_image = message["preview_image"]
+                session.desktop_port = message.get("desktop_port")
                 session.launch_chain = message["launch_chain"]
                 session.finished_at = message["finished_at"]
             elif message["type"] == "input_result":
@@ -1055,6 +1095,7 @@ class NetworkCaptureManager:
     ) -> None:
         """Launch one game, capture its traffic, and relay worker updates."""
         context: BrowserContext | None = None
+        desktop: NetworkCaptureDesktop | None = None
         last_manifest_write = 0.0
         stop_reason = "startup_failed"
         try:
@@ -1062,7 +1103,26 @@ class NetworkCaptureManager:
                 session.status = "stopped"
                 stop_reason = "stop_requested_before_start"
                 return
-            browser = await self._ensure_browser()
+            try:
+                desktop = start_network_capture_desktop()
+            except (OSError, RuntimeError) as exc:
+                self._set_warning(
+                    session,
+                    "Full browser streaming is unavailable: "
+                    f"{exc}. Continuing with the game preview.",
+                )
+            if desktop is not None:
+                session.desktop_port = desktop.port
+                logger.info(
+                    "Network capture %s desktop display=%s vnc_port=%s",
+                    session.id,
+                    desktop.display,
+                    desktop.port,
+                )
+                self._send_worker_update(session, worker_connection)
+            browser = await self._ensure_browser(
+                display=desktop.display if desktop is not None else None
+            )
             width, height = viewport_size()
             context = await browser.new_context(
                 viewport={"width": width, "height": height},
@@ -1183,6 +1243,9 @@ class NetworkCaptureManager:
                     self._set_warning(session, f"Could not close browser context: {exc}")
             session.context = None
             session.page = None
+            if desktop is not None:
+                desktop.stop()
+                session.desktop_port = None
             logger.log(
                 logging.ERROR if session.status == "failed" else logging.INFO,
                 "Network capture finished session_id=%s status=%s "
@@ -1240,6 +1303,7 @@ class NetworkCaptureManager:
                 "error": session.error,
                 "stop_reason": session.stop_reason,
                 "preview_image": session.preview_image,
+                "desktop_port": session.desktop_port,
                 "launch_chain": list(session.launch_chain),
                 "finished_at": session.finished_at,
             },
@@ -1351,6 +1415,7 @@ class NetworkCaptureManager:
             "log_files": sorted(session.log_files),
             "logs_deleted": session.logs_deleted,
             "preview_available": session.preview_available,
+            "desktop_available": session.desktop_available,
             "created_at": session.created_at.isoformat(),
             "finished_at": (
                 session.finished_at.isoformat()
@@ -1414,6 +1479,7 @@ class NetworkCaptureManager:
         data["log_files"] = self._list_log_files(folder)
         data.setdefault("provider_name", "Unknown Provider")
         data["logs_deleted"] = bool(data.get("logs_deleted", False))
+        data.setdefault("desktop_available", False)
         if (
             session_id not in self._sessions
             and data.get("status") in {"starting", "running"}
@@ -1421,6 +1487,7 @@ class NetworkCaptureManager:
             data["status"] = "failed"
             data["error"] = "The API restarted before this capture finished."
             data["preview_available"] = False
+            data["desktop_available"] = False
             data["finished_at"] = datetime.now(UTC).isoformat()
             temporary_path = manifest_path.with_suffix(".json.tmp")
             try:

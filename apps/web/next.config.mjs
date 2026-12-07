@@ -28,6 +28,10 @@ const nextConfig = {
         destination: `${apiUrl}/network-capture/sessions/:path*`,
       },
       {
+        source: "/network-capture-desktop/:sessionId",
+        destination: `${apiUrl}/network-capture/sessions/:sessionId/desktop`,
+      },
+      {
         source: "/network-capture-logs/:sessionId",
         destination: `${apiUrl}/network-capture/sessions/:sessionId/archive`,
       },

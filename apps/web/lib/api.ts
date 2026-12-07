@@ -171,6 +171,7 @@ export interface NetworkCaptureSession {
   log_files: string[];
   logs_deleted: boolean;
   preview_available: boolean;
+  desktop_available: boolean;
   created_at: string;
   finished_at: string | null;
   reused: boolean;

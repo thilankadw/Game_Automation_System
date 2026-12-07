@@ -13,6 +13,7 @@ import {
 } from "react";
 
 import { Modal } from "@/components/modal";
+import { NetworkCaptureDesktopViewer } from "@/components/network-capture-desktop-viewer";
 import {
   deleteNetworkCaptureLogsAction,
   deleteNetworkCaptureCatalogGameAction,
@@ -234,6 +235,9 @@ export function NetworkCaptureWorkspace({
   const [savedPage, setSavedPage] = useState(0);
   const [savedPageSize, setSavedPageSize] = useState(10);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [desktopFallbackSessionId, setDesktopFallbackSessionId] = useState<
+    string | null
+  >(null);
   const [error, setError] = useState<string | null>(sessionsError);
   const [deletionTarget, setDeletionTarget] =
     useState<HistoryDeletionTarget | null>(null);
@@ -254,6 +258,13 @@ export function NetworkCaptureWorkspace({
   const isActive = selectedSession
     ? ACTIVE_STATUSES.has(selectedSession.status)
     : false;
+  const showDesktop = Boolean(
+    selectedSession?.desktop_available &&
+      desktopFallbackSessionId !== selectedSessionId,
+  );
+  const markDesktopUnavailable = useCallback((sessionId: string) => {
+    setDesktopFallbackSessionId(sessionId);
+  }, []);
 
   useEffect(() => {
     const generation = ++lifecycleGenerationRef.current;
@@ -327,7 +338,7 @@ export function NetworkCaptureWorkspace({
       setPreviewUrl(null);
     };
 
-    if (!selectedSessionId || !isActive) {
+    if (!selectedSessionId || !isActive || showDesktop) {
       clearPreview();
       return;
     }
@@ -410,7 +421,7 @@ export function NetworkCaptureWorkspace({
       socket?.close(1000);
       releasePreview();
     };
-  }, [isActive, selectedSessionId]);
+  }, [isActive, selectedSessionId, showDesktop]);
 
   const start = async (input: NetworkCaptureInput) => {
     setError(null);
@@ -1198,29 +1209,40 @@ export function NetworkCaptureWorkspace({
 
           {isActive ? (
             <figure className="capture-screen-browser">
-              <div
-                aria-label="Interactive game preview"
-                className="capture-browser-viewport network-capture-browser-viewport"
-                onClick={forwardClick}
-                onKeyDown={forwardKey}
-                ref={previewViewportRef}
-                role="application"
-                style={{
-                  aspectRatio: `${captureConfig.width} / ${captureConfig.height}`,
-                }}
-                tabIndex={0}
-              >
-                {previewUrl ? (
-                  <img alt="" src={previewUrl} />
-                ) : (
-                  <div className="capture-screen-placeholder">
-                    Waiting for the game preview…
-                  </div>
-                )}
-              </div>
+              {showDesktop ? (
+                <NetworkCaptureDesktopViewer
+                  key={selectedSession.id}
+                  onUnavailable={markDesktopUnavailable}
+                  sessionId={selectedSession.id}
+                />
+              ) : (
+                <div
+                  aria-label="Interactive game preview"
+                  className="capture-browser-viewport network-capture-browser-viewport"
+                  onClick={forwardClick}
+                  onKeyDown={forwardKey}
+                  ref={previewViewportRef}
+                  role="application"
+                  style={{
+                    aspectRatio: `${captureConfig.width} / ${captureConfig.height}`,
+                  }}
+                  tabIndex={0}
+                >
+                  {previewUrl ? (
+                    <img alt="" src={previewUrl} />
+                  ) : (
+                    <div className="capture-screen-placeholder">
+                      Waiting for the game preview…
+                    </div>
+                  )}
+                </div>
+              )}
               <figcaption>
-                Click and scroll the live preview to interact with the game.
-                Keyboard input is forwarded while the preview is focused.
+                {showDesktop
+                  ? "Full server browser view. Use Chrome's window controls and interact directly with the remote browser."
+                  : desktopFallbackSessionId === selectedSession.id
+                    ? "The full browser view disconnected. Interacting with the game preview instead."
+                    : "Click and scroll the live preview to interact with the game. Keyboard input is forwarded while the preview is focused."}
               </figcaption>
             </figure>
           ) : (

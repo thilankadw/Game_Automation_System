@@ -199,6 +199,95 @@ async def stream_network_capture(
             await asyncio.gather(receive_task, return_exceptions=True)
 
 
+@router.websocket("/{session_id}/desktop")
+async def stream_network_capture_desktop(
+    websocket: WebSocket, session_id: str
+) -> None:
+    """Relay one session's noVNC WebSocket to its localhost-only VNC server."""
+    if "binary" not in websocket.scope.get("subprotocols", []):
+        await websocket.close(code=4400, reason="The binary WebSocket protocol is required.")
+        return
+    try:
+        session = manager.get_live_session(session_id)
+    except HTTPException as exc:
+        await websocket.close(
+            code=4404 if exc.status_code == status.HTTP_404_NOT_FOUND else 4409,
+            reason=str(exc.detail)[:123],
+        )
+        return
+    if session.desktop_port is None:
+        await websocket.close(
+            code=4409,
+            reason="The full browser desktop is unavailable for this session.",
+        )
+        return
+
+    await websocket.accept(subprotocol="binary")
+    try:
+        reader, writer = await asyncio.open_connection(
+            "127.0.0.1", session.desktop_port
+        )
+    except OSError:
+        await websocket.close(
+            code=1011,
+            reason="Could not connect to the private browser desktop.",
+        )
+        return
+
+    async def forward_to_vnc() -> None:
+        while True:
+            message = await websocket.receive()
+            if message["type"] == "websocket.disconnect":
+                return
+            payload = message.get("bytes")
+            if payload is None and message.get("text") is not None:
+                payload = message["text"].encode("utf-8")
+            if payload:
+                writer.write(payload)
+                await writer.drain()
+
+    async def forward_to_browser() -> None:
+        while data := await reader.read(65_536):
+            await websocket.send_bytes(data)
+
+    async def keep_session_active() -> None:
+        while True:
+            await asyncio.sleep(30)
+            try:
+                manager.get_live_session(session_id)
+            except HTTPException:
+                return
+
+    tasks = {
+        asyncio.create_task(forward_to_vnc()),
+        asyncio.create_task(forward_to_browser()),
+        asyncio.create_task(keep_session_active()),
+    }
+    try:
+        done, pending = await asyncio.wait(
+            tasks, return_when=asyncio.FIRST_COMPLETED
+        )
+        for task in done:
+            try:
+                task.result()
+            except (OSError, WebSocketDisconnect):
+                pass
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+    finally:
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except OSError:
+            pass
+        try:
+            await websocket.close(code=1000)
+        except (RuntimeError, WebSocketDisconnect):
+            pass
+
+
 @router.post(
     "/{session_id}/input",
     status_code=status.HTTP_204_NO_CONTENT,
