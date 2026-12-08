@@ -324,6 +324,11 @@ export interface OcrSpinReadingUpdate {
   is_freespin: boolean;
 }
 
+/** How many readings a session-wide bet correction updated. */
+export interface OcrSessionBetUpdateResult {
+  updated_count: number;
+}
+
 /** Reading totals for one stored screenshot session. */
 export interface OcrSessionSummary {
   session_id: string;
@@ -1014,6 +1019,23 @@ export function updateOcrReading(
     {
       method: "PATCH",
       body: JSON.stringify(input),
+    },
+  );
+}
+
+/**
+ * Apply one fixed bet value to every active reading in a stored session.
+ */
+export function updateOcrSessionBet(
+  gameId: number,
+  sessionId: string,
+  bet: number,
+): Promise<OcrSessionBetUpdateResult> {
+  return request<OcrSessionBetUpdateResult>(
+    `/games/${gameId}/ocr-readings/${encodeURIComponent(sessionId)}/bet`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ bet }),
     },
   );
 }

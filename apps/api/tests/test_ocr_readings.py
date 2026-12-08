@@ -168,6 +168,77 @@ def test_update_reading_rejects_unknown_reading(
     assert response.status_code == 404
 
 
+def test_update_session_bet_applies_to_active_readings(
+    client: TestClient, database_path: Path
+) -> None:
+    """One bulk call sets the fixed bet on every active reading."""
+    game_id = _create_game(client)
+    _insert_reading(database_path, game_id, spin_number=1, bet=1.0)
+    _insert_reading(database_path, game_id, spin_number=2, bet=2.0)
+    deleted_id = _insert_reading(
+        database_path, game_id, spin_number=3, bet=3.0
+    )
+    _insert_reading(
+        database_path,
+        game_id,
+        session_id="session-b",
+        spin_number=1,
+        bet=4.0,
+    )
+    client.delete(f"/games/{game_id}/ocr-readings/session-a/{deleted_id}")
+
+    response = client.patch(
+        f"/games/{game_id}/ocr-readings/session-a/bet",
+        json={"bet": 50.0},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["updated_count"] == 2
+
+    readings = client.get(
+        f"/games/{game_id}/ocr-readings",
+        params={"session_id": "session-a", "sort": "asc"},
+    ).json()["items"]
+    assert [item["bet"] for item in readings] == [50.0, 50.0]
+
+    other_session = client.get(
+        f"/games/{game_id}/ocr-readings",
+        params={"session_id": "session-b"},
+    ).json()["items"]
+    assert other_session[0]["bet"] == 4.0
+    assert other_session[0]["id"] != deleted_id
+
+
+def test_update_session_bet_rejects_negative_amount(
+    client: TestClient, database_path: Path
+) -> None:
+    """A session-wide bet must not be negative."""
+    game_id = _create_game(client)
+    _insert_reading(database_path, game_id)
+
+    response = client.patch(
+        f"/games/{game_id}/ocr-readings/session-a/bet",
+        json={"bet": -1},
+    )
+
+    assert response.status_code == 422
+
+
+def test_update_session_bet_rejects_unknown_game(
+    client: TestClient, database_path: Path
+) -> None:
+    """A game that does not exist cannot have its readings updated."""
+    game_id = _create_game(client)
+    _insert_reading(database_path, game_id)
+
+    response = client.patch(
+        "/games/999999/ocr-readings/session-a/bet",
+        json={"bet": 5},
+    )
+
+    assert response.status_code == 404
+
+
 def test_list_ocr_sessions_aggregates_readings(
     client: TestClient, database_path: Path
 ) -> None:

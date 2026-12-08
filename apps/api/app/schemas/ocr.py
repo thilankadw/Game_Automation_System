@@ -74,6 +74,18 @@ class OcrSpinReadingUpdate(BaseModel):
     is_freespin: bool | None = None
 
 
+class OcrSessionBetUpdate(BaseModel):
+    """A fixed bet amount to store on every active reading in a session."""
+
+    bet: Decimal = Field(ge=0)
+
+
+class OcrSessionBetUpdateResult(BaseModel):
+    """How many readings a session-wide bet correction updated."""
+
+    updated_count: int
+
+
 class OcrSessionSummaryRead(BaseModel):
     """Aggregate reading totals for one stored screenshot session."""
 

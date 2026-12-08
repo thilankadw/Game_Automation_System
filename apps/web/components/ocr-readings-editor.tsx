@@ -9,6 +9,7 @@ import {
   deleteOcrReadingAction,
   restoreOcrReadingAction,
   updateOcrReadingAction,
+  updateOcrSessionBetAction,
 } from "@/lib/actions";
 import type {
   OcrBalanceCheck,
@@ -33,6 +34,8 @@ export interface OcrReadingsEditorProps {
   readings: OcrSpinReading[];
   deletedReadings: OcrDeletedSpinReading[];
   balanceCheck: OcrBalanceCheck | null;
+  /** Number of active readings in the whole session, across every page. */
+  totalReadings: number;
 }
 
 /** Render a stored amount with two decimals, or blank when it is unknown. */
@@ -62,6 +65,13 @@ interface ReadingRowProps {
   reading: OcrSpinReading;
   check: OcrBalanceCheckItem | undefined;
   onRequestDelete: (reading: OcrSpinReading) => void;
+  /**
+   * Session-wide bet applied by the editor.
+   *
+   * The version increments with every bulk apply so rows replace their local
+   * bet draft even though the component keeps its state across refreshes.
+   */
+  betSync: { value: string; version: number };
 }
 
 /**
@@ -76,6 +86,7 @@ function ReadingRow({
   reading,
   check,
   onRequestDelete,
+  betSync,
 }: ReadingRowProps) {
   const router = useRouter();
   const [balance, setBalance] = useState(toInputValue(reading.balance));
@@ -85,6 +96,15 @@ function ReadingRow({
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [isSaving, startSaveTransition] = useTransition();
+
+  useEffect(() => {
+    if (betSync.version === 0) {
+      return;
+    }
+
+    setBet(betSync.value);
+    setSaved(false);
+  }, [betSync.version, betSync.value]);
 
   const save = () => {
     const nextBalance = parseAmount(balance);
@@ -297,8 +317,19 @@ export function OcrReadingsEditor({
   readings,
   deletedReadings,
   balanceCheck,
+  totalReadings,
 }: OcrReadingsEditorProps) {
   const router = useRouter();
+
+  // Show the bet shared by the visible page so an operator can see the
+  // current value without opening every row.
+  const sharedBet =
+    readings.length > 0 &&
+    readings[0].bet !== null &&
+    readings.every((reading) => reading.bet === readings[0].bet)
+      ? toInputValue(readings[0].bet)
+      : null;
+
   const [skipConfirm, setSkipConfirm] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<OcrSpinReading | null>(
     null,
@@ -309,6 +340,11 @@ export function OcrReadingsEditor({
   const [restoringId, setRestoringId] = useState<number | null>(null);
   const [isDeleting, startDeleteTransition] = useTransition();
   const [isRestoring, startRestoreTransition] = useTransition();
+  const [bulkBet, setBulkBet] = useState(() => sharedBet ?? "");
+  const [bulkBetError, setBulkBetError] = useState<string | null>(null);
+  const [bulkBetMessage, setBulkBetMessage] = useState<string | null>(null);
+  const [bulkBetSync, setBulkBetSync] = useState({ value: "", version: 0 });
+  const [isBulkSaving, startBulkSaveTransition] = useTransition();
 
   useEffect(() => {
     try {
@@ -428,6 +464,44 @@ export function OcrReadingsEditor({
         ? "ocr-balance-check ocr-balance-check-warning"
         : "ocr-balance-check ocr-balance-check-success";
 
+  const applyBulkBet = () => {
+    const parsed = parseAmount(bulkBet);
+
+    if (parsed === null || parsed === undefined) {
+      setBulkBetError("Enter a bet of zero or more.");
+      setBulkBetMessage(null);
+      return;
+    }
+
+    const displayValue = toInputValue(parsed);
+    setBulkBetError(null);
+    setBulkBetMessage(null);
+    startBulkSaveTransition(async () => {
+      const result = await updateOcrSessionBetAction(
+        gameId,
+        sessionId,
+        parsed,
+      );
+
+      if (!result.ok) {
+        setBulkBetError(result.error);
+        return;
+      }
+
+      setBulkBet(displayValue);
+      setBulkBetSync((current) => ({
+        value: displayValue,
+        version: current.version + 1,
+      }));
+      setBulkBetMessage(
+        `Bet updated for ${formatNumber(totalReadings)} ${
+          totalReadings === 1 ? "reading" : "readings"
+        }.`,
+      );
+      router.refresh();
+    });
+  };
+
   return (
     <>
       <div className={checkPanelClass}>
@@ -480,6 +554,68 @@ export function OcrReadingsEditor({
         ) : null}
       </div>
 
+      {totalReadings > 0 ? (
+        <form
+          className="ocr-bulk-bet"
+          onSubmit={(event) => {
+            event.preventDefault();
+            applyBulkBet();
+          }}
+        >
+          <div className="ocr-bulk-bet-copy">
+            <p className="ocr-bulk-bet-title">Bet is fixed for this session</p>
+            <p className="ocr-bulk-bet-note">
+              {sharedBet
+                ? `Every spin on this page uses ${sharedBet}. Apply a new value to all ${formatNumber(
+                    totalReadings,
+                  )} active readings at once.`
+                : `Apply one value to all ${formatNumber(
+                    totalReadings,
+                  )} active readings in this session.`}
+            </p>
+          </div>
+          <div className="ocr-bulk-bet-controls">
+            <label className="ocr-bulk-bet-field">
+              <span>Bet</span>
+              <input
+                aria-label="Bet for all spins"
+                className="input ocr-bulk-bet-input"
+                inputMode="decimal"
+                min="0"
+                onChange={(event) => {
+                  setBulkBet(event.target.value);
+                  setBulkBetError(null);
+                  setBulkBetMessage(null);
+                }}
+                placeholder={sharedBet ?? "0.00"}
+                step="0.01"
+                type="number"
+                value={bulkBet}
+              />
+            </label>
+            <button
+              className="button button-sm button-primary"
+              disabled={isBulkSaving}
+              type="submit"
+            >
+              {isBulkSaving
+                ? "Applying..."
+                : `Apply to all ${formatNumber(totalReadings)}`}
+            </button>
+          </div>
+          {bulkBetError ? (
+            <p className="ocr-bulk-bet-error" role="alert">
+              {bulkBetError}
+            </p>
+          ) : null}
+          {bulkBetMessage ? (
+            <p className="ocr-bulk-bet-message" role="status">
+              {bulkBetMessage}
+            </p>
+          ) : null}
+        </form>
+      ) : null}
+
       <div className="table-wrap">
         <table className="data-table ocr-editor-table">
           <thead>
@@ -517,6 +653,7 @@ export function OcrReadingsEditor({
               readings.map((reading) => (
                 <ReadingRow
                   apiBaseUrl={apiBaseUrl}
+                  betSync={bulkBetSync}
                   check={checkByReading.get(reading.id)}
                   gameId={gameId}
                   key={reading.id}

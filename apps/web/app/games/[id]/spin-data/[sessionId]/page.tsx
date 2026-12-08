@@ -213,7 +213,8 @@ export default async function SessionSpinDataPage({
           <div className="card-title-group">
             <h2 className="card-title">Editable readings</h2>
             <p className="card-subtitle">
-              Correct an amount, mark a free spin, or delete a spin.
+              Correct an amount, set the bet for the whole session, mark a free
+              spin, or delete a spin.
             </p>
           </div>
           <div className="card-header-actions">
@@ -275,6 +276,7 @@ export default async function SessionSpinDataPage({
               gameId={game.id}
               readings={readings}
               sessionId={sessionId}
+              totalReadings={total}
             />
             {readings.length > 0 ? (
               <div className="pagination">

@@ -23,7 +23,7 @@ from urllib.parse import quote
 
 from fastapi import HTTPException, status
 from PIL import Image, ImageOps
-from sqlalchemy import case, delete, func, select
+from sqlalchemy import case, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import SessionLocal
@@ -967,6 +967,52 @@ async def update_reading(
     await db.commit()
     await db.refresh(reading)
     return reading
+
+
+async def update_session_bet(
+    db: AsyncSession,
+    game_id: int,
+    session_id: str,
+    bet: Decimal,
+) -> int:
+    """Set the bet on every active reading in one session.
+
+    The bet is usually a fixed stake for the whole session, so a single OCR
+    misread can be corrected across every spin without saving rows one at a
+    time. Soft-deleted readings are left untouched.
+
+    Args:
+        db: Active database session.
+        game_id: Primary key of the game that owns the readings.
+        session_id: Stored screenshot session to update.
+        bet: Bet amount to store on each active reading.
+
+    Returns:
+        The number of readings that were updated.
+
+    Raises:
+        HTTPException: If the game does not exist or an OCR run is still
+            writing readings for the session.
+    """
+    await game_service.get_game(db, game_id)
+
+    if manager.active_run(game_id, session_id) is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Stop the OCR run before editing its readings.",
+        )
+
+    result = await db.execute(
+        update(SpinReading)
+        .where(
+            SpinReading.game_id == game_id,
+            SpinReading.session_id == session_id,
+            SpinReading.deleted_at.is_(None),
+        )
+        .values(bet=bet)
+    )
+    await db.commit()
+    return int(result.rowcount or 0)
 
 
 async def delete_reading(

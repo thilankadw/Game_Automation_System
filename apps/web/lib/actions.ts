@@ -69,6 +69,7 @@ import {
   updateNetworkCaptureCatalogGameUrl,
   updateGameRoiSet,
   updateOcrReading,
+  updateOcrSessionBet,
   updateProvider,
   updateRoiSet,
 } from "@/lib/api";
@@ -920,6 +921,41 @@ export async function updateOcrReadingAction(
       win: input.win === null ? null : roundAmount(input.win),
       is_freespin: input.is_freespin,
     });
+    revalidatePath(`/games/${gameId}`, "layout");
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: errorMessage(error) };
+  }
+}
+
+/**
+ * Validate and apply one fixed bet value to every reading in a session.
+ *
+ * The bet is a fixed stake for a session, so this corrects a misread stake
+ * everywhere at once instead of requiring a save per row.
+ */
+export async function updateOcrSessionBetAction(
+  gameId: number,
+  sessionId: string,
+  bet: number,
+): Promise<ActionResult> {
+  const normalizedSessionId = sessionId.trim();
+  if (!Number.isInteger(gameId) || gameId <= 0) {
+    return { ok: false, error: "Select a valid game." };
+  }
+  if (!normalizedSessionId) {
+    return { ok: false, error: "Select a screenshot session." };
+  }
+  if (!Number.isFinite(bet) || bet < 0) {
+    return { ok: false, error: "Bet must be zero or more." };
+  }
+
+  try {
+    await updateOcrSessionBet(
+      gameId,
+      normalizedSessionId,
+      roundAmount(bet),
+    );
     revalidatePath(`/games/${gameId}`, "layout");
     return { ok: true };
   } catch (error) {

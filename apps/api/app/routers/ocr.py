@@ -12,6 +12,8 @@ from app.schemas import (
     OcrDeletedSpinReadingRead,
     OcrRunCreate,
     OcrRunRead,
+    OcrSessionBetUpdate,
+    OcrSessionBetUpdateResult,
     OcrSessionSummaryRead,
     OcrSpinReadingPage,
     OcrSpinReadingRead,
@@ -250,6 +252,37 @@ async def update_ocr_reading(
         db, game_id, reading_id, payload
     )
     return OcrSpinReadingRead.model_validate(reading)
+
+
+@router.patch(
+    "/{game_id}/ocr-readings/{session_id}/bet",
+    response_model=OcrSessionBetUpdateResult,
+)
+async def update_ocr_session_bet(
+    game_id: int,
+    session_id: str,
+    payload: OcrSessionBetUpdate,
+    db: DbSession,
+) -> OcrSessionBetUpdateResult:
+    """Set the bet on every active reading in one session.
+
+    Args:
+        game_id: Primary key of the game that owns the readings.
+        session_id: Stored screenshot session to update.
+        payload: Bet amount to store on each reading.
+        db: Active database session.
+
+    Returns:
+        How many active readings were updated.
+
+    Raises:
+        HTTPException: If the game does not exist or an OCR run is still
+            writing readings for the session.
+    """
+    updated_count = await ocr_extraction.update_session_bet(
+        db, game_id, session_id, payload.bet
+    )
+    return OcrSessionBetUpdateResult(updated_count=updated_count)
 
 
 @router.delete(
