@@ -1688,13 +1688,85 @@ button {
   font-size: 10px;
 }
 
+/* Resizable remote desktop view. The sizer holds the chosen width (full card
+   width when fitted); the screen's height follows the remote framebuffer's
+   aspect ratio, which is set inline. */
+.capture-screen-browser:has(.network-capture-desktop-frame) {
+  min-height: 0;
+}
+
+.network-capture-desktop-frame {
+  display: flex;
+  flex: 0 0 auto;
+  justify-content: center;
+  width: 100%;
+}
+
+.network-capture-desktop-frame[data-resizing="true"] {
+  cursor: nwse-resize;
+  user-select: none;
+}
+
+.network-capture-desktop-sizer {
+  position: relative;
+  width: 100%;
+  max-width: 100%;
+}
+
 .network-capture-desktop-screen {
   position: relative;
-  flex: 1;
   width: 100%;
-  min-height: 420px;
+  height: auto;
+  aspect-ratio: 16 / 9;
   overflow: hidden;
   background: #05080d;
+}
+
+/* When fitted, keep the whole remote desktop visible without scrolling.
+   A user-chosen size is respected as-is. */
+.network-capture-desktop-sizer[data-sized="fit"] .network-capture-desktop-screen {
+  max-height: calc(100dvh - 140px);
+}
+
+/* Stop noVNC's canvas from reacting to the pointer mid-drag. */
+.network-capture-desktop-frame[data-resizing="true"] .network-capture-desktop-screen {
+  pointer-events: none;
+}
+
+.network-capture-desktop-resize {
+  position: absolute;
+  z-index: 2;
+  right: 0;
+  bottom: 0;
+  width: 20px;
+  height: 20px;
+  border-top-left-radius: var(--radius-sm);
+  background:
+    linear-gradient(
+      135deg,
+      transparent 0 45%,
+      var(--text-muted) 45% 52%,
+      transparent 52% 64%,
+      var(--text-muted) 64% 71%,
+      transparent 71%
+    ),
+    rgba(9, 14, 22, 0.85);
+  cursor: nwse-resize;
+  opacity: 0.75;
+  touch-action: none;
+  transition: opacity 140ms ease;
+}
+
+.network-capture-desktop-resize:hover,
+.network-capture-desktop-resize:focus-visible,
+.network-capture-desktop-frame[data-resizing="true"] .network-capture-desktop-resize {
+  background-color: var(--accent-soft);
+  opacity: 1;
+}
+
+.network-capture-desktop-resize:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 /* noVNC wraps its canvas in an internal div with `height: 100%`. That
