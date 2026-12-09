@@ -70,7 +70,13 @@ class FakeContainer:
 
     async def wait_for(self, *, state: str, timeout: int) -> None:
         assert state == "attached"
-        assert timeout == 20_000
+        assert timeout == game_catalog.CONTAINER_POLL_MS
+        page = self.session.__dict__.get("_fake_missing_container")
+        if page is not None and page["remaining"] > 0:
+            page["remaining"] -= 1
+            if page["remaining"] == 0 and page.get("stop"):
+                self.session.stop_requested.set()
+            raise PlaywrightTimeoutError("container not attached yet")
 
 
 class FakeResponse:
@@ -97,6 +103,10 @@ class FakePage:
         self.bottom_sequence = bottom_sequence or [True]
         self.metrics_calls = 0
         self.scroll_calls = 0
+        # Extraction runs until Stop; press it after this many scrolls.
+        self.stop_after_scrolls = len(self.bottom_sequence)
+        self.values = ["Lucky Star"]
+        self.load_more_clicks = 0
 
     def locator(self, selector: str) -> FakeContainer:
         assert selector == self.session.games_container
@@ -133,13 +143,26 @@ class FakePage:
 
     async def evaluate(
         self, expression: str, arg: dict[str, object] | None = None
-    ) -> dict[str, bool | str]:
+    ) -> dict[str, bool | str] | list[str] | None:
+        if expression == game_catalog.LOAD_MORE_SCRIPT:
+            assert arg == {"containerSelector": self.session.games_container}
+            self.load_more_clicks += 1
+            return None
+        if expression == game_catalog.COLLECT_TITLES_SCRIPT:
+            assert arg == {
+                "containerSelector": self.session.games_container,
+                "itemSelector": self.session.game_item,
+                "titleSelector": self.session.title_selector,
+            }
+            return list(self.values)
         if expression == game_catalog.SCROLL_STEP_SCRIPT:
             assert arg == {
                 "containerSelector": self.session.games_container,
                 "scrollPixels": game_catalog.SCROLL_PIXELS,
             }
             self.scroll_calls += 1
+            if self.scroll_calls >= self.stop_after_scrolls:
+                self.session.stop_requested.set()
             return {"moved": True, "target": "element"}
         assert expression == game_catalog.SCROLL_METRICS_SCRIPT
         assert arg == {
@@ -189,9 +212,12 @@ class FakeBrowser:
         *,
         viewport: dict[str, int],
         device_scale_factor: int,
+        service_workers: str,
     ) -> FakeContext:
         assert viewport == {"width": 1440, "height": 900}
         assert device_scale_factor == 1
+        # Service workers would bypass the request guard.
+        assert service_workers == "block"
         return FakeContext(self)
 
     async def close(self) -> None:
@@ -325,7 +351,7 @@ def test_url_origin_redacts_path_and_credentials() -> None:
 
 
 def test_manager_records_completed_scrape(monkeypatch) -> None:
-    """Store a scrape result and reject overlapping jobs."""
+    """Store a scrape result and allow parallel jobs."""
 
     async def fake_scrape(
         session: game_catalog.GameCatalogScrapeSession,
@@ -334,15 +360,14 @@ def test_manager_records_completed_scrape(monkeypatch) -> None:
         return ["Lucky Star", "Moon Magic"]
 
     monkeypatch.setattr(game_catalog, "extract_page_text", fake_scrape)
-    manager = game_catalog.GameCatalogScrapeManager()
+    manager = game_catalog.GameCatalogScrapeManager(use_worker_processes=False)
 
     async def run() -> game_catalog.GameCatalogScrapeSession:
         session = manager.start()
-        with pytest.raises(HTTPException) as error:
-            manager.start()
-        assert error.value.status_code == 409
-        assert session.task is not None
-        await session.task
+        other = manager.start(url="https://example.test/other")
+        assert session.task is not None and other.task is not None
+        await asyncio.gather(session.task, other.task)
+        assert other.status == "completed"
         return session
 
     session = asyncio.run(run())
@@ -382,7 +407,7 @@ def test_catalog_scrape_routes_return_and_poll_session(
 
     assert started.status_code == 202
     assert started.json()["status"] == "completed"
-    assert started_config == input_data
+    assert started_config == {**input_data, "auto_scroll": True}
     assert started.json()["url"] == input_data["url"]
     assert started.json()["title_selector"] == input_data["title_selector"]
     assert polled.status_code == 200
@@ -410,6 +435,7 @@ def test_catalog_scrape_keeps_default_configuration_for_empty_request(
         "games_container": game_catalog.DEFAULT_GAMES_CONTAINER,
         "game_item": game_catalog.DEFAULT_GAME_ITEM,
         "title_selector": game_catalog.DEFAULT_TITLE_SELECTOR,
+        "auto_scroll": True,
     }
 
 
@@ -424,3 +450,540 @@ def test_catalog_scrape_rejects_invalid_urls(
     response = client.post("/game-catalog/scrapes", json={"url": url})
 
     assert response.status_code == 422
+
+
+@pytest.fixture(autouse=True)
+def _no_private_desktop(monkeypatch) -> None:
+    """Keep tests from starting Xvfb on Linux hosts unless a test opts in."""
+    monkeypatch.setattr(
+        game_catalog,
+        "start_network_capture_desktop",
+        lambda **_kwargs: None,
+    )
+    monkeypatch.setattr(game_catalog, "chrome_windows", set)
+    monkeypatch.setattr(
+        game_catalog, "find_new_chrome_window", lambda _existing: None
+    )
+
+
+class FakeDesktop:
+    """Stand-in for the private Xvfb + x11vnc desktop."""
+
+    display = ":123"
+    port = 5999
+
+    def __init__(self) -> None:
+        self.stopped = False
+
+    def stop(self) -> None:
+        self.stopped = True
+
+
+def test_scrape_launches_headed_chrome_on_private_desktop(monkeypatch) -> None:
+    """Draw the extraction browser on its own mirrored desktop."""
+    session = game_catalog.GameCatalogScrapeSession(
+        id="desktop-session", status="running"
+    )
+    desktop = FakeDesktop()
+    launches: list[dict[str, object]] = []
+    ports_during_launch: list[int | None] = []
+    browser = FakeBrowser(session, bottom_sequence=[True, True, True])
+
+    class RecordingChromium:
+        async def launch(self, **options: object) -> FakeBrowser:
+            launches.append(options)
+            ports_during_launch.append(session.desktop_port)
+            return browser
+
+    class RecordingPlaywright:
+        chromium = RecordingChromium()
+
+        async def __aenter__(self) -> Self:
+            return self
+
+        async def __aexit__(self, *_: object) -> None:
+            return None
+
+    def start_desktop(**kwargs: object) -> FakeDesktop:
+        assert kwargs == {"set_display_env": False}
+        return desktop
+
+    monkeypatch.setattr(game_catalog, "start_network_capture_desktop", start_desktop)
+    monkeypatch.setattr(game_catalog, "headless", lambda: True)
+    monkeypatch.setattr(game_catalog, "viewport_size", lambda: (1440, 900))
+    monkeypatch.setattr(
+        game_catalog, "_is_public_http_url", lambda *_args: _allow_public_url()
+    )
+    monkeypatch.setattr(game_catalog, "async_playwright", RecordingPlaywright)
+
+    asyncio.run(game_catalog.extract_page_text(session))
+
+    assert launches[0]["headless"] is False
+    assert launches[0]["env"]["DISPLAY"] == ":123"
+    assert ports_during_launch == [5999]
+    assert session.desktop_port is None
+    assert desktop.stopped
+    assert browser.closed
+
+
+def test_scrape_continues_when_desktop_components_are_missing(
+    monkeypatch,
+) -> None:
+    """A missing Xvfb/x11vnc only disables the live view."""
+    session = game_catalog.GameCatalogScrapeSession(id="no-desktop")
+    browser = FakeBrowser(session, bottom_sequence=[True, True, True])
+
+    def fail(**_kwargs: object) -> None:
+        raise RuntimeError("Missing desktop components: x11vnc.")
+
+    monkeypatch.setattr(game_catalog, "start_network_capture_desktop", fail)
+    monkeypatch.setattr(game_catalog, "headless", lambda: True)
+    monkeypatch.setattr(game_catalog, "viewport_size", lambda: (1440, 900))
+    monkeypatch.setattr(
+        game_catalog, "_is_public_http_url", lambda *_args: _allow_public_url()
+    )
+    monkeypatch.setattr(
+        game_catalog, "async_playwright", lambda: FakePlaywright(browser, True)
+    )
+
+    assert asyncio.run(game_catalog.extract_page_text(session)) == ["Lucky Star"]
+    assert session.desktop_port is None
+
+
+def test_desktop_is_only_available_while_extraction_runs() -> None:
+    """Report the live view only for active runs with a desktop."""
+    session = game_catalog.GameCatalogScrapeSession(
+        id="live", status="running", desktop_port=5999
+    )
+    assert session.desktop_available
+    session.status = "completed"
+    assert not session.desktop_available
+
+
+def test_desktop_websocket_rejects_extraction_without_live_view(
+    client: TestClient,
+) -> None:
+    """Close the noVNC socket when there is no desktop to mirror."""
+    from starlette.websockets import WebSocketDisconnect
+
+    with pytest.raises(WebSocketDisconnect) as closed, client.websocket_connect(
+        "/game-catalog/scrapes/missing/desktop", subprotocols=["binary"]
+    ) as websocket:
+        websocket.receive_bytes()
+    assert closed.value.code == 4409
+
+
+def test_scrape_mirrors_local_chrome_window_without_desktop(monkeypatch) -> None:
+    """On Windows, expose the new headed Chrome window while extracting."""
+    session = game_catalog.GameCatalogScrapeSession(id="local", status="running")
+    browser = FakeBrowser(session, bottom_sequence=[True, True, True])
+    seen: list[tuple[set[int], bool]] = []
+
+    def find_window(existing: set[int]) -> int:
+        seen.append((existing, session.window_available))
+        return 4242
+
+    monkeypatch.setattr(game_catalog, "chrome_windows", lambda: {1, 2})
+    monkeypatch.setattr(game_catalog, "find_new_chrome_window", find_window)
+    monkeypatch.setattr(game_catalog, "headless", lambda: False)
+    monkeypatch.setattr(game_catalog, "viewport_size", lambda: (1440, 900))
+    monkeypatch.setattr(
+        game_catalog, "_is_public_http_url", lambda *_args: _allow_public_url()
+    )
+    monkeypatch.setattr(
+        game_catalog, "async_playwright", lambda: FakePlaywright(browser, False)
+    )
+    original_goto = browser.page.goto
+    handles_during_goto: list[int | None] = []
+
+    async def goto(*args: object, **kwargs: object) -> object:
+        handles_during_goto.append(session.window_handle)
+        return await original_goto(*args, **kwargs)
+
+    browser.page.goto = goto
+
+    asyncio.run(game_catalog.extract_page_text(session))
+
+    assert seen == [({1, 2}, False)]
+    assert handles_during_goto == [4242]
+    assert session.window_handle is None
+
+
+def test_window_websocket_rejects_extraction_without_local_window(
+    client: TestClient,
+) -> None:
+    """Close the frame socket when no local window is being mirrored."""
+    from starlette.websockets import WebSocketDisconnect
+
+    with pytest.raises(WebSocketDisconnect) as closed, client.websocket_connect(
+        "/game-catalog/scrapes/missing/window"
+    ) as websocket:
+        websocket.receive_bytes()
+    assert closed.value.code == 4409
+
+
+def test_scrape_keeps_discovering_until_stop_is_pressed(monkeypatch) -> None:
+    """Never finish on its own; collect new values as they load."""
+    session = game_catalog.GameCatalogScrapeSession(id="endless")
+    # Always at the bottom with no new items: the old code stopped here.
+    browser = FakeBrowser(session, bottom_sequence=[True])
+    browser.page.stop_after_scrolls = 25
+    page = browser.page
+    original_evaluate = page.evaluate
+
+    async def evaluate(expression: str, arg: dict[str, object] | None = None):
+        if (
+            expression == game_catalog.COLLECT_TITLES_SCRIPT
+            and page.scroll_calls == 10
+        ):
+            page.values = ["Lucky Star", "Moon Magic", "Lucky Star"]
+        return await original_evaluate(expression, arg)
+
+    page.evaluate = evaluate
+    monkeypatch.setattr(game_catalog, "headless", lambda: True)
+    monkeypatch.setattr(game_catalog, "viewport_size", lambda: (1440, 900))
+    monkeypatch.setattr(
+        game_catalog, "_is_public_http_url", lambda *_args: _allow_public_url()
+    )
+    monkeypatch.setattr(
+        game_catalog, "async_playwright", lambda: FakePlaywright(browser, True)
+    )
+
+    titles = asyncio.run(game_catalog.extract_page_text(session))
+
+    assert page.scroll_calls == 25
+    assert titles == ["Lucky Star", "Moon Magic"]
+    assert browser.closed
+
+
+def test_stop_before_any_value_reports_failure(monkeypatch) -> None:
+    session = game_catalog.GameCatalogScrapeSession(id="empty")
+    browser = FakeBrowser(session, bottom_sequence=[True, True])
+    browser.page.values = []
+    monkeypatch.setattr(game_catalog, "headless", lambda: True)
+    monkeypatch.setattr(game_catalog, "viewport_size", lambda: (1440, 900))
+    monkeypatch.setattr(
+        game_catalog, "_is_public_http_url", lambda *_args: _allow_public_url()
+    )
+    monkeypatch.setattr(
+        game_catalog, "async_playwright", lambda: FakePlaywright(browser, True)
+    )
+
+    with pytest.raises(RuntimeError, match="Stopped before any values"):
+        asyncio.run(game_catalog.extract_page_text(session))
+
+
+def test_manager_stop_completes_with_collected_values(monkeypatch) -> None:
+    """Stop ends the run as completed and keeps what was found."""
+
+    async def endless(session: game_catalog.GameCatalogScrapeSession) -> list[str]:
+        session.titles.append("Lucky Star")
+        while not session.stop_requested.is_set():
+            await asyncio.sleep(0.01)
+        return session.titles
+
+    monkeypatch.setattr(game_catalog, "extract_page_text", endless)
+    manager = game_catalog.GameCatalogScrapeManager(use_worker_processes=False)
+
+    async def run() -> game_catalog.GameCatalogScrapeSession:
+        session = manager.start()
+        await asyncio.sleep(0.05)
+        assert session.status == "running"
+        assert session.titles == ["Lucky Star"]
+        await manager.stop(session.id)
+        return session
+
+    session = asyncio.run(run())
+
+    assert session.status == "completed"
+    assert session.titles == ["Lucky Star"]
+
+
+def test_manager_limits_parallel_extractions_to_fifty(monkeypatch) -> None:
+    """Allow 50 concurrent runs, like network capture, and reject the 51st."""
+
+    async def endless(session: game_catalog.GameCatalogScrapeSession) -> list[str]:
+        session.titles.append(session.url)
+        while not session.stop_requested.is_set():
+            await asyncio.sleep(0.01)
+        return session.titles
+
+    monkeypatch.setattr(game_catalog, "extract_page_text", endless)
+    manager = game_catalog.GameCatalogScrapeManager(use_worker_processes=False)
+
+    async def run() -> list[game_catalog.GameCatalogScrapeSession]:
+        sessions = [
+            manager.start(url=f"https://example.test/{index}")
+            for index in range(game_catalog.MAX_ACTIVE_EXTRACTIONS)
+        ]
+        with pytest.raises(HTTPException) as error:
+            manager.start()
+        assert error.value.status_code == 409
+        await asyncio.sleep(0.05)
+        assert len(manager.list_sessions()) == 50
+        await manager.stop(sessions[0].id)
+        # A finished run frees a slot.
+        sessions.append(manager.start(url="https://example.test/extra"))
+        await manager.shutdown()
+        return sessions
+
+    sessions = asyncio.run(run())
+
+    assert sessions[0].status == "completed"
+    assert all(session.status == "completed" for session in sessions)
+    assert sessions[3].titles == ["https://example.test/3"]
+
+
+def test_worker_streams_new_values_and_obeys_stop(monkeypatch) -> None:
+    """The worker entry point sends deltas and finishes on a stop message."""
+    import multiprocessing
+    import threading
+
+    async def endless(session: game_catalog.GameCatalogScrapeSession) -> list[str]:
+        session.titles.extend(["Lucky Star", "Moon Magic"])
+        session.window_handle = 77
+        while not session.stop_requested.is_set():
+            await asyncio.sleep(0.01)
+        session.titles.append("Last One")
+        session.window_handle = None
+        return session.titles
+
+    monkeypatch.setattr(game_catalog, "extract_page_text", endless)
+    monkeypatch.setattr(game_catalog, "WORKER_UPDATE_SECONDS", 0.05)
+    parent, child = multiprocessing.Pipe(duplex=True)
+    worker = threading.Thread(
+        target=game_catalog._extraction_worker,
+        args=("w1", "https://example.test", "#list", ".item", "p", True, child),
+    )
+    worker.start()
+
+    mirror = game_catalog.GameCatalogScrapeSession(id="w1")
+    saw_window = False
+    while mirror.status != "completed":
+        assert parent.poll(5), "worker stopped sending updates"
+        message = parent.recv()
+        game_catalog._apply_worker_update(mirror, message)
+        if mirror.window_handle == 77 and not saw_window:
+            saw_window = True
+            parent.send({"type": "stop"})
+    worker.join(5)
+
+    assert saw_window
+    assert mirror.titles == ["Lucky Star", "Moon Magic", "Last One"]
+    assert mirror.window_handle is None
+    assert mirror.finished_at is not None
+
+
+def test_list_route_returns_summaries_without_values(
+    client: TestClient, monkeypatch
+) -> None:
+    session = game_catalog.GameCatalogScrapeSession(
+        id="listed", status="running", titles=["a", "b", "c"]
+    )
+    monkeypatch.setattr(game_catalog.manager, "list_sessions", lambda: [session])
+
+    response = client.get("/game-catalog/scrapes")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body[0]["id"] == "listed"
+    assert body[0]["value_count"] == 3
+    assert "titles" not in body[0]
+
+
+def test_scrape_waits_for_container_and_explains_redirect(monkeypatch) -> None:
+    """A missing container is a warning, not a failure, until it appears."""
+    session = game_catalog.GameCatalogScrapeSession(
+        id="late", url="https://mirror.example.test/en/games/slots"
+    )
+    session.__dict__["_fake_missing_container"] = {"remaining": 3}
+    browser = FakeBrowser(session, bottom_sequence=[True, True, True])
+    browser.page.url = "https://example.test/"
+    warnings: list[str | None] = []
+    original_title = browser.page.title
+
+    async def title() -> str:
+        warnings.append(session.warning)
+        return await original_title()
+
+    browser.page.title = title
+    monkeypatch.setattr(game_catalog, "headless", lambda: True)
+    monkeypatch.setattr(game_catalog, "viewport_size", lambda: (1440, 900))
+    monkeypatch.setattr(
+        game_catalog, "_is_public_http_url", lambda *_args: _allow_public_url()
+    )
+    monkeypatch.setattr(
+        game_catalog, "async_playwright", lambda: FakePlaywright(browser, True)
+    )
+
+    assert asyncio.run(game_catalog.extract_page_text(session)) == ["Lucky Star"]
+    assert session.warning is None
+
+
+def test_scrape_stopped_while_waiting_for_container(monkeypatch) -> None:
+    session = game_catalog.GameCatalogScrapeSession(
+        id="never", url="https://mirror.example.test/en/games/slots"
+    )
+    session.__dict__["_fake_missing_container"] = {"remaining": 2, "stop": True}
+    browser = FakeBrowser(session)
+    browser.page.url = "https://example.test/"
+    monkeypatch.setattr(game_catalog, "headless", lambda: True)
+    monkeypatch.setattr(game_catalog, "viewport_size", lambda: (1440, 900))
+    monkeypatch.setattr(
+        game_catalog, "_is_public_http_url", lambda *_args: _allow_public_url()
+    )
+    monkeypatch.setattr(
+        game_catalog, "async_playwright", lambda: FakePlaywright(browser, True)
+    )
+
+    with pytest.raises(RuntimeError, match="redirected to example.test/"):
+        asyncio.run(game_catalog.extract_page_text(session))
+    assert "Waiting for the container" in (session.warning or "")
+
+
+def test_manual_scrolling_collects_without_scrolling(monkeypatch) -> None:
+    """With auto-scroll off, keep collecting values but never scroll."""
+    session = game_catalog.GameCatalogScrapeSession(id="manual", auto_scroll=False)
+    browser = FakeBrowser(session)
+    page = browser.page
+    collects = 0
+    original_evaluate = page.evaluate
+
+    async def evaluate(expression: str, arg: dict[str, object] | None = None):
+        nonlocal collects
+        if expression == game_catalog.COLLECT_TITLES_SCRIPT:
+            collects += 1
+            if collects == 3:
+                page.values = ["Lucky Star", "Scrolled By Hand"]
+            if collects == 5:
+                session.stop_requested.set()
+        return await original_evaluate(expression, arg)
+
+    page.evaluate = evaluate
+    monkeypatch.setattr(game_catalog, "headless", lambda: True)
+    monkeypatch.setattr(game_catalog, "viewport_size", lambda: (1440, 900))
+    monkeypatch.setattr(
+        game_catalog, "_is_public_http_url", lambda *_args: _allow_public_url()
+    )
+    monkeypatch.setattr(
+        game_catalog, "async_playwright", lambda: FakePlaywright(browser, True)
+    )
+
+    titles = asyncio.run(game_catalog.extract_page_text(session))
+
+    assert page.scroll_calls == 0
+    assert titles == ["Lucky Star", "Scrolled By Hand"]
+
+
+def test_auto_scroll_toggle_route(client: TestClient, monkeypatch) -> None:
+    manager = game_catalog.GameCatalogScrapeManager(use_worker_processes=False)
+    running = game_catalog.GameCatalogScrapeSession(id="run", status="running")
+    done = game_catalog.GameCatalogScrapeSession(id="done", status="completed")
+    manager._sessions = {"run": running, "done": done}
+    monkeypatch.setattr(game_catalog, "manager", manager)
+    from app.routers import game_catalog as router_module
+
+    monkeypatch.setattr(router_module, "manager", manager)
+
+    off = client.patch("/game-catalog/scrapes/run", json={"auto_scroll": False})
+    finished = client.patch(
+        "/game-catalog/scrapes/done", json={"auto_scroll": False}
+    )
+
+    assert off.status_code == 200
+    assert off.json()["auto_scroll"] is False
+    assert running.auto_scroll is False
+    assert finished.status_code == 409
+
+
+class _FakeLocator:
+    """Locator stub whose count comes from a selector-path table."""
+
+    def __init__(self, counts: dict[str, int], selector: str) -> None:
+        self.counts = counts
+        self.selector = selector
+
+    def locator(self, selector: str) -> "_FakeLocator":
+        return _FakeLocator(self.counts, f"{self.selector} >> {selector}")
+
+    async def count(self) -> int:
+        return self.counts.get(self.selector, 0)
+
+
+class _FakeSelectorPage:
+    def __init__(self, counts: dict[str, int]) -> None:
+        self.counts = counts
+
+    def locator(self, selector: str) -> _FakeLocator:
+        return _FakeLocator(self.counts, selector)
+
+
+def test_relaxed_container_follows_dropped_modifier_class() -> None:
+    """Follow a list whose modifier class was removed after loading more."""
+    session = game_catalog.GameCatalogScrapeSession(
+        id="relax",
+        games_container="div.grid-games.grid-games--bot-gradient",
+        game_item="a.thumbnail-game-link",
+    )
+    page = _FakeSelectorPage(
+        {"div.grid-games": 1, "div.grid-games >> a.thumbnail-game-link": 48}
+    )
+
+    assert (
+        asyncio.run(game_catalog._relaxed_container(page, session))
+        == "div.grid-games"
+    )
+
+
+def test_relaxed_container_rejects_ambiguous_or_empty_matches() -> None:
+    """Never guess: skip ambiguous, empty, or complex selectors."""
+    session = game_catalog.GameCatalogScrapeSession(
+        id="relax", games_container="div.list.list--a", game_item=".card"
+    )
+    ambiguous = _FakeSelectorPage({"div.list": 2, "div": 9})
+    empty = _FakeSelectorPage({"div.list": 1, "div": 1})
+    complex_selector = game_catalog.GameCatalogScrapeSession(
+        id="x", games_container="main > div.list", game_item=".card"
+    )
+
+    assert asyncio.run(game_catalog._relaxed_container(ambiguous, session)) is None
+    assert asyncio.run(game_catalog._relaxed_container(empty, session)) is None
+    assert (
+        asyncio.run(
+            game_catalog._relaxed_container(_FakeSelectorPage({}), complex_selector)
+        )
+        is None
+    )
+
+
+def test_live_view_wheel_scrolls_page_through_playwright() -> None:
+    """Wheel input from the live view is replayed as a page mouse wheel."""
+    session = game_catalog.GameCatalogScrapeSession(id="wheel", status="running")
+    manager = game_catalog.GameCatalogScrapeManager(use_worker_processes=False)
+    manager._sessions = {"wheel": session}
+    actions: list[tuple[str, float, float]] = []
+
+    class Mouse:
+        async def move(self, x: float, y: float) -> None:
+            actions.append(("move", x, y))
+
+        async def wheel(self, delta_x: float, delta_y: float) -> None:
+            actions.append(("wheel", delta_x, delta_y))
+
+    class Page:
+        mouse = Mouse()
+
+    assert manager.scroll_page("wheel", 0.5, 0.25, 0, 300)
+    assert not manager.scroll_page("missing", 0.5, 0.5, 0, 300)
+
+    async def run() -> None:
+        forwarder = asyncio.create_task(
+            game_catalog._forward_wheel_events(Page(), session, 1440, 900)
+        )
+        await asyncio.sleep(0.2)
+        forwarder.cancel()
+        await asyncio.gather(forwarder, return_exceptions=True)
+
+    asyncio.run(run())
+
+    assert actions == [("move", 720.0, 225.0), ("wheel", 0, 300)]

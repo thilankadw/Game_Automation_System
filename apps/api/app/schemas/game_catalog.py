@@ -36,6 +36,7 @@ class GameCatalogScrapeCreate(BaseModel):
     title_selector: str = Field(
         default=DEFAULT_TITLE_SELECTOR, min_length=1, max_length=500
     )
+    auto_scroll: bool = True
 
     @field_validator("url")
     @classmethod
@@ -66,8 +67,20 @@ class GameCatalogScrapeCreate(BaseModel):
         return value
 
 
-class GameCatalogScrapeRead(BaseModel):
-    """Progress, extraction settings, and values for one scrape."""
+class GameCatalogScrapeAutoScrollUpdate(BaseModel):
+    """Turn automatic scrolling on or off for a running extraction."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    auto_scroll: bool
+
+
+class GameCatalogScrapeSummary(BaseModel):
+    """Progress and settings for one scrape, without its values.
+
+    Listing up to 50 parallel runs every second would otherwise send every
+    extracted value of every run; the selected run is fetched in full.
+    """
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -78,7 +91,18 @@ class GameCatalogScrapeRead(BaseModel):
     title_selector: str
     status: CatalogScrapeStatus
     loaded_games: int
-    titles: list[str]
+    value_count: int = 0
     error: str | None
+    warning: str | None = None
+    notice: str | None = None
+    auto_scroll: bool = True
+    desktop_available: bool = False
+    window_available: bool = False
     created_at: datetime
     finished_at: datetime | None
+
+
+class GameCatalogScrapeRead(GameCatalogScrapeSummary):
+    """Progress, extraction settings, and values for one scrape."""
+
+    titles: list[str]

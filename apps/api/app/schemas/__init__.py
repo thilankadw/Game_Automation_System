@@ -13,8 +13,10 @@ from app.schemas.game import (
     GameUpdate,
 )
 from app.schemas.game_catalog import (
+    GameCatalogScrapeAutoScrollUpdate,
     GameCatalogScrapeCreate,
     GameCatalogScrapeRead,
+    GameCatalogScrapeSummary,
 )
 from app.schemas.game_provider import (
     GameProviderBase,
@@ -71,8 +73,10 @@ from app.schemas.screenshot_capture import (
 __all__ = [
     "CaptureConfigRead",
     "GameBase",
+    "GameCatalogScrapeAutoScrollUpdate",
     "GameCatalogScrapeCreate",
     "GameCatalogScrapeRead",
+    "GameCatalogScrapeSummary",
     "GameCreate",
     "GameCsvImportGame",
     "GameCsvImportGameRead",

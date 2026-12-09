@@ -73,8 +73,18 @@ def _port_is_listening(port: int) -> bool:
         return client.connect_ex(("127.0.0.1", port)) == 0
 
 
-def start_network_capture_desktop() -> NetworkCaptureDesktop | None:
-    """Start an isolated Linux desktop, or skip it when headless is requested."""
+def start_network_capture_desktop(
+    *, set_display_env: bool = True
+) -> NetworkCaptureDesktop | None:
+    """Start an isolated Linux desktop, or skip it when headless is requested.
+
+    Args:
+        set_display_env: Point this process's ``DISPLAY`` at the new desktop.
+            Capture workers run in their own process and rely on this. Callers
+            inside the shared API process (web extraction) pass ``False`` and
+            hand the display to Chrome explicitly, so other browsers launched
+            by the API keep using the server display.
+    """
     if not sys.platform.startswith("linux"):
         return None
     if os.getenv("BROWSER_HEADLESS", "").strip().lower() in {
@@ -170,7 +180,8 @@ def start_network_capture_desktop() -> NetworkCaptureDesktop | None:
             ):
                 continue
 
-            os.environ["DISPLAY"] = display
+            if set_display_env:
+                os.environ["DISPLAY"] = display
             started = True
             return NetworkCaptureDesktop(
                 display=display,
