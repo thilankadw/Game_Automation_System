@@ -5,6 +5,7 @@ import { revalidatePath } from "next/cache";
 import type { ActionResult } from "@/lib/action-result";
 import {
   type GameCatalogScrape,
+  type GameCatalogScrapeSummary,
   type GameCatalogScrapeInput,
   type GameCsvImportInput,
   type GameCsvImportResult,
@@ -37,6 +38,8 @@ import {
   deleteRoiSet,
   deleteStoredScreenshotSession,
   getGameCatalogScrape,
+  getGameCatalogScrapes,
+  setGameCatalogScrapeAutoScroll,
   getOcrRun,
   getOcrRuns,
   getNetworkCaptureSession,
@@ -108,6 +111,11 @@ export type OcrRunResult =
 /** Result of a catalog scrape action that returns session state. */
 export type GameCatalogScrapeResult =
   | { ok: true; session: GameCatalogScrape }
+  | { ok: false; error: string };
+
+/** Result of listing the active and recent web extractions. */
+export type GameCatalogScrapeListResult =
+  | { ok: true; sessions: GameCatalogScrapeSummary[] }
   | { ok: false; error: string };
 
 /** Result of persisting an uploaded games CSV. */
@@ -639,6 +647,29 @@ export async function getGameCatalogScrapeAction(
   try {
     const session = await getGameCatalogScrape(sessionId);
     return { ok: true, session };
+  } catch (error) {
+    return { ok: false, error: errorMessage(error) };
+  }
+}
+
+/** List active and recent web extractions without their values. */
+export async function getGameCatalogScrapesAction(): Promise<GameCatalogScrapeListResult> {
+  try {
+    const sessions = await getGameCatalogScrapes();
+    return { ok: true, sessions };
+  } catch (error) {
+    return { ok: false, error: errorMessage(error) };
+  }
+}
+
+/** Turn automatic scrolling on or off for a running extraction. */
+export async function setGameCatalogScrapeAutoScrollAction(
+  sessionId: string,
+  autoScroll: boolean,
+): Promise<ActionResult> {
+  try {
+    await setGameCatalogScrapeAutoScroll(sessionId, autoScroll);
+    return { ok: true };
   } catch (error) {
     return { ok: false, error: errorMessage(error) };
   }

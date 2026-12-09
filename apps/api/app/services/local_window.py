@@ -45,6 +45,11 @@ if _IS_WINDOWS:
         wintypes.BOOL, wintypes.HWND, wintypes.LPARAM
     )
     _user32.EnumWindows.argtypes = [_EnumWindowsProc, wintypes.LPARAM]
+    _user32.EnumChildWindows.argtypes = [
+        wintypes.HWND,
+        _EnumWindowsProc,
+        wintypes.LPARAM,
+    ]
     _user32.GetWindowThreadProcessId.argtypes = [
         wintypes.HWND,
         ctypes.POINTER(wintypes.DWORD),
@@ -460,6 +465,63 @@ def send_window_input(
                 _user32.PostMessageW(hwnd, _WM_CHAR, code_unit, 1)
             return True
         return False
+    finally:
+        if previous_context is not None:
+            _user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(previous_context))
+
+
+_CONTENT_WINDOW_CLASS = "Chrome_RenderWidgetHostHWND"
+
+
+def content_point(hwnd: int, x: float, y: float) -> tuple[float, float] | None:
+    """Map a point on the mirrored frame to a 0-1 point in the web page area.
+
+    Chrome reroutes posted wheel messages to whatever window is under the
+    real cursor (usually the operator's own browser), so wheel input must be
+    sent through the page instead. This finds Chrome's web-content child
+    window and returns where the point falls inside it.
+
+    Returns:
+        ``(fx, fy)`` within the page area, or ``None`` when the point is on
+        the browser's own UI (tabs, address bar) or the window is gone.
+    """
+    if not _IS_WINDOWS or not _user32.IsWindow(hwnd):
+        return None
+    previous_context = None
+    if _HAS_DPI_CONTEXT:
+        previous_context = _user32.SetThreadDpiAwarenessContext(
+            ctypes.c_void_p(_DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+        )
+    try:
+        best: tuple[int, wintypes.RECT] | None = None
+        class_name = ctypes.create_unicode_buffer(64)
+
+        def visit(child: int, _lparam: int) -> bool:
+            nonlocal best
+            if not _user32.IsWindowVisible(child):
+                return True
+            _user32.GetClassNameW(child, class_name, len(class_name))
+            if class_name.value != _CONTENT_WINDOW_CLASS:
+                return True
+            rect = wintypes.RECT()
+            _user32.GetWindowRect(child, ctypes.byref(rect))
+            area = (rect.right - rect.left) * (rect.bottom - rect.top)
+            if area > 0 and (best is None or area > best[0]):
+                best = (area, rect)
+            return True
+
+        _user32.EnumChildWindows(hwnd, _EnumWindowsProc(visit), 0)
+        if best is None:
+            return None
+        rect = best[1]
+        screen_x, screen_y = _screen_point(hwnd, x, y)
+        width = rect.right - rect.left
+        height = rect.bottom - rect.top
+        fx = (screen_x - rect.left) / width
+        fy = (screen_y - rect.top) / height
+        if not (0 <= fx <= 1 and 0 <= fy <= 1):
+            return None
+        return fx, fy
     finally:
         if previous_context is not None:
             _user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(previous_context))

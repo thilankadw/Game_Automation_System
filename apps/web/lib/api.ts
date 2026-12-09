@@ -227,8 +227,8 @@ export type GameCatalogScrapeStatus =
   | "failed"
   | "cancelled";
 
-/** URL, selectors, progress, and extracted values for one extraction. */
-export interface GameCatalogScrape {
+/** URL, selectors, and progress for one extraction, without its values. */
+export interface GameCatalogScrapeSummary {
   id: string;
   url: string;
   games_container: string;
@@ -236,8 +236,15 @@ export interface GameCatalogScrape {
   title_selector: string;
   status: GameCatalogScrapeStatus;
   loaded_games: number;
-  titles: string[];
+  /** Number of values extracted so far. */
+  value_count: number;
   error: string | null;
+  /** Why an active run is waiting, e.g. the site redirected elsewhere. */
+  warning: string | null;
+  /** Informational note, e.g. the run followed a renamed list container. */
+  notice: string | null;
+  /** Whether the run scrolls the page itself; can change while it runs. */
+  auto_scroll: boolean;
   /** True while the run's full Chrome window can be mirrored over noVNC. */
   desktop_available: boolean;
   /** True while a local (Windows) Chrome window is being mirrored. */
@@ -246,12 +253,19 @@ export interface GameCatalogScrape {
   finished_at: string | null;
 }
 
+/** URL, selectors, progress, and extracted values for one extraction. */
+export interface GameCatalogScrape extends GameCatalogScrapeSummary {
+  titles: string[];
+}
+
 /** URL and CSS selectors for one extraction run. */
 export interface GameCatalogScrapeInput {
   url: string;
   games_container: string;
   game_item: string;
   title_selector: string;
+  /** Scroll the page automatically; off means the operator scrolls. */
+  auto_scroll: boolean;
 }
 
 /** Input event forwarded to the server-side capture browser. */
@@ -789,6 +803,14 @@ export function getScreenshotCaptureSessions(): Promise<
 }
 
 /**
+ * List active and recent extractions (up to 50 run in parallel), newest
+ * first, without their values.
+ */
+export function getGameCatalogScrapes(): Promise<GameCatalogScrapeSummary[]> {
+  return request<GameCatalogScrapeSummary[]>("/game-catalog/scrapes");
+}
+
+/**
  * Start extracting values from a page using the supplied CSS selectors.
  */
 export function startGameCatalogScrape(
@@ -808,6 +830,19 @@ export function getGameCatalogScrape(
 ): Promise<GameCatalogScrape> {
   return request<GameCatalogScrape>(
     `/game-catalog/scrapes/${encodeURIComponent(sessionId)}`,
+  );
+}
+
+/**
+ * Turn automatic scrolling on or off for a running extraction.
+ */
+export function setGameCatalogScrapeAutoScroll(
+  sessionId: string,
+  autoScroll: boolean,
+): Promise<GameCatalogScrapeSummary> {
+  return request<GameCatalogScrapeSummary>(
+    `/game-catalog/scrapes/${encodeURIComponent(sessionId)}`,
+    { method: "PATCH", body: JSON.stringify({ auto_scroll: autoScroll }) },
   );
 }
 

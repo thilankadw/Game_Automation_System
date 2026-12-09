@@ -6,13 +6,19 @@ from fastapi import APIRouter, Response, WebSocket, WebSocketDisconnect, status
 from pydantic import ValidationError
 
 from app.schemas import (
+    GameCatalogScrapeAutoScrollUpdate,
     GameCatalogScrapeCreate,
     GameCatalogScrapeRead,
+    GameCatalogScrapeSummary,
     ScreenshotCaptureInput,
 )
 from app.services.desktop_relay import relay_desktop, websocket_requests_binary
 from app.services.game_catalog import manager
-from app.services.local_window import capture_window_jpeg, send_window_input
+from app.services.local_window import (
+    capture_window_jpeg,
+    content_point,
+    send_window_input,
+)
 
 _WINDOW_FRAME_SECONDS = 0.15
 
@@ -27,7 +33,10 @@ router = APIRouter(prefix="/game-catalog", tags=["game-catalog"])
 async def start_game_catalog_scrape(
     payload: GameCatalogScrapeCreate | None = None,
 ) -> GameCatalogScrapeRead:
-    """Start an extraction in the API server's configured browser."""
+    """Start an extraction in its own worker process and browser.
+
+    Up to 50 extractions run in parallel; a 409 is returned beyond that.
+    """
     config = payload or GameCatalogScrapeCreate()
     return GameCatalogScrapeRead.model_validate(
         manager.start(
@@ -35,8 +44,18 @@ async def start_game_catalog_scrape(
             games_container=config.games_container,
             game_item=config.game_item,
             title_selector=config.title_selector,
+            auto_scroll=config.auto_scroll,
         )
     )
+
+
+@router.get("/scrapes", response_model=list[GameCatalogScrapeSummary])
+async def list_game_catalog_scrapes() -> list[GameCatalogScrapeSummary]:
+    """List active and recent extractions, newest first, without values."""
+    return [
+        GameCatalogScrapeSummary.model_validate(session)
+        for session in manager.list_sessions()
+    ]
 
 
 @router.get(
@@ -48,6 +67,23 @@ async def get_game_catalog_scrape(
 ) -> GameCatalogScrapeRead:
     """Return the latest progress or results for one scrape."""
     return GameCatalogScrapeRead.model_validate(manager.get(session_id))
+
+
+@router.patch(
+    "/scrapes/{session_id}",
+    response_model=GameCatalogScrapeSummary,
+)
+async def update_game_catalog_scrape(
+    session_id: str, payload: GameCatalogScrapeAutoScrollUpdate
+) -> GameCatalogScrapeSummary:
+    """Turn automatic scrolling on or off while an extraction runs.
+
+    With it off, the run keeps collecting values that the operator reveals
+    by scrolling the live browser view.
+    """
+    return GameCatalogScrapeSummary.model_validate(
+        manager.set_auto_scroll(session_id, payload.auto_scroll)
+    )
 
 
 @router.delete(
@@ -141,17 +177,33 @@ async def stream_game_catalog_scrape_window(
                     }
                 )
                 continue
-            ok = await asyncio.to_thread(
-                send_window_input,
-                hwnd,
-                payload.action,
-                x=payload.x,
-                y=payload.y,
-                key=payload.key,
-                text=payload.text,
-                delta_x=payload.delta_x,
-                delta_y=payload.delta_y,
-            )
+            ok = False
+            if payload.action == "scroll" and payload.x is not None and payload.y is not None:
+                # Chrome reroutes posted wheel messages to the window under
+                # the real cursor, so scroll the page itself instead.
+                point = await asyncio.to_thread(
+                    content_point, hwnd, payload.x, payload.y
+                )
+                if point is not None:
+                    ok = manager.scroll_page(
+                        session_id,
+                        point[0],
+                        point[1],
+                        payload.delta_x,
+                        payload.delta_y,
+                    )
+            if not ok:
+                ok = await asyncio.to_thread(
+                    send_window_input,
+                    hwnd,
+                    payload.action,
+                    x=payload.x,
+                    y=payload.y,
+                    key=payload.key,
+                    text=payload.text,
+                    delta_x=payload.delta_x,
+                    delta_y=payload.delta_y,
+                )
             await websocket.send_json(
                 {
                     "type": "input_result",
