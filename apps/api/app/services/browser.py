@@ -25,6 +25,11 @@ _LAUNCH_ARGS = [
 if _NO_SANDBOX:
     _LAUNCH_ARGS.append("--no-sandbox")
 LAUNCH_ARGS = tuple(_LAUNCH_ARGS)
+# Room above the page for Chrome's tab strip and toolbar (about 80px) plus a
+# little slack for an info bar, so the whole window fits the private desktop.
+_DEFAULT_BROWSER_UI_HEIGHT = 110
+# Pin the window to the desktop's top-left corner so it fills the mirror.
+DESKTOP_LAUNCH_ARGS = (*LAUNCH_ARGS, "--window-position=0,0")
 
 
 def headless() -> bool:
@@ -42,6 +47,28 @@ def headless() -> bool:
     if override in _FALSE_VALUES:
         return False
     return sys.platform.startswith("linux") and not os.getenv("DISPLAY")
+
+
+def desktop_screen_size() -> tuple[int, int]:
+    """Return the private desktop size: the browser window and nothing more.
+
+    Playwright sizes a headed Chrome window to fit the viewport, so a desktop
+    of the viewport plus Chrome's own UI lets the window fill the mirrored
+    view instead of sitting in a corner of a much larger screen.
+    ``DESKTOP_BROWSER_UI_HEIGHT`` adjusts the room left for Chrome's UI.
+    """
+    width, height = viewport_size()
+    try:
+        ui_height = int(
+            os.getenv("DESKTOP_BROWSER_UI_HEIGHT", "").strip()
+            or _DEFAULT_BROWSER_UI_HEIGHT
+        )
+    except ValueError:
+        ui_height = _DEFAULT_BROWSER_UI_HEIGHT
+    # Keep both even and reasonably large; some X servers dislike odd sizes.
+    screen_width = max(640, width + width % 2)
+    screen_height = max(480, height + max(0, ui_height))
+    return screen_width, screen_height + screen_height % 2
 
 
 def _parse_viewport(value: str) -> tuple[int, int]:

@@ -30,7 +30,12 @@ from app.schemas.game_catalog import (
     DEFAULT_TITLE_SELECTOR,
     DEFAULT_URL,
 )
-from app.services.browser import LAUNCH_ARGS, headless, viewport_size
+from app.services.browser import (
+    DESKTOP_LAUNCH_ARGS,
+    LAUNCH_ARGS,
+    headless,
+    viewport_size,
+)
 from app.services.local_window import chrome_windows, find_new_chrome_window
 from app.services.network_capture_desktop import (
     NetworkCaptureDesktop,
@@ -846,7 +851,7 @@ async def extract_page_text(
             browser = await playwright.chromium.launch(
                 channel="chrome",
                 headless=browser_headless,
-                args=LAUNCH_ARGS,
+                args=DESKTOP_LAUNCH_ARGS if desktop is not None else LAUNCH_ARGS,
                 ignore_default_args=["--enable-automation"],
                 env=launch_env,
             )
@@ -900,6 +905,24 @@ async def _relaxed_container(
     return None
 
 
+_SECURITY_CHECK_TITLES = (
+    "just a moment",
+    "attention required",
+    "checking your browser",
+    "security check",
+    "verify you are human",
+    "access denied",
+)
+
+
+def _is_security_check(page_title: str) -> bool:
+    """Whether a page title looks like a bot check or access gate."""
+    title = page_title.strip().lower()
+    return "cloudflare" in title or any(
+        marker in title for marker in _SECURITY_CHECK_TITLES
+    )
+
+
 async def _wait_for_container(
     page: Page, session: GameCatalogScrapeSession
 ) -> None:
@@ -937,13 +960,23 @@ async def _wait_for_container(
                     page_title = await page.title()
                 except PlaywrightError:
                     page_title = ""
-                session.warning = (
-                    "Waiting for the container "
-                    f"({session.games_container}). "
-                    f"{_page_location_hint(session.url, page.url)} "
-                    "Open the right page in the live browser view, or check "
-                    "the selector; extraction starts as soon as it appears."
-                )
+                if _is_security_check(page_title):
+                    session.warning = (
+                        f"The site is showing a security check ({page_title!r})."
+                        " It often clears on its own after a few seconds; if"
+                        " it asks you to confirm you are human, complete it in"
+                        " the live browser view. Extraction starts once the"
+                        " list appears."
+                    )
+                else:
+                    session.warning = (
+                        "Waiting for the container "
+                        f"({session.games_container}). "
+                        f"{_page_location_hint(session.url, page.url)} "
+                        "Open the right page in the live browser view, or "
+                        "check the selector; extraction starts as soon as it "
+                        "appears."
+                    )
                 logger.warning(
                     "Extraction container not found yet for %s: url=%s "
                     "title=%r selector=%r",
@@ -1158,9 +1191,14 @@ async def _extract_with_browser(
                 _url_origin(page.url),
                 page_title,
             )
-            raise RuntimeError(
-                f"The website returned HTTP {response_status}"
-                f"{block_detail}. Check access from the API host."
+            # Bot-check pages (e.g. Cloudflare's "Just a moment...") answer
+            # 403 first and often clear on their own in a real browser, or
+            # once the operator completes them in the live view. Keep the run
+            # alive and wait for the list instead of failing outright.
+            session.warning = (
+                f"The website returned HTTP {response_status}{block_detail}. "
+                "If the live view shows a security check, complete it there; "
+                "the run continues once the list appears."
             )
 
         await _wait_for_container(page, session)

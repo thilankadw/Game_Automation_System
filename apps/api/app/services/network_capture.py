@@ -41,7 +41,12 @@ from app.config import NETWORK_LOG_DIR
 from app.models.game_provider import GameProvider
 from app.schemas.screenshot_capture import ScreenshotCaptureInput
 from app.services import games as game_service
-from app.services.browser import LAUNCH_ARGS, headless, viewport_size
+from app.services.browser import (
+    DESKTOP_LAUNCH_ARGS,
+    LAUNCH_ARGS,
+    headless,
+    viewport_size,
+)
 from app.services.network_capture_desktop import (
     NetworkCaptureDesktop,
     start_network_capture_desktop,
@@ -270,7 +275,9 @@ class NetworkCaptureManager:
                 self._browser = await self._playwright.chromium.launch(
                     channel="chrome",
                     headless=launch_headless,
-                    args=list(LAUNCH_ARGS),
+                    args=list(
+                        DESKTOP_LAUNCH_ARGS if display is not None else LAUNCH_ARGS
+                    ),
                     ignore_default_args=["--enable-automation"],
                     env=launch_env,
                 )

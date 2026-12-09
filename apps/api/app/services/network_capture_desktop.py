@@ -11,6 +11,8 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from app.services.browser import desktop_screen_size
+
 _DISPLAY_START = 100
 _DISPLAY_END = 600
 _DISPLAY_STARTUP_TIMEOUT = 5.0
@@ -108,6 +110,7 @@ def start_network_capture_desktop(
         )
 
     previous_display = os.environ.get("DISPLAY")
+    screen_width, screen_height = desktop_screen_size()
     for display_number in range(_DISPLAY_START, _DISPLAY_END):
         display = f":{display_number}"
         socket_path = f"/tmp/.X11-unix/X{display_number}"
@@ -124,7 +127,7 @@ def start_network_capture_desktop(
                     display,
                     "-screen",
                     "0",
-                    "1920x1080x24",
+                    f"{screen_width}x{screen_height}x24",
                     "-nolisten",
                     "tcp",
                     "-ac",

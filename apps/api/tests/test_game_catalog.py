@@ -290,10 +290,11 @@ def test_scrape_uses_configured_selectors_and_capture_browser(
     assert browser.context_closed
 
 
-def test_scrape_reports_upstream_cloudflare_block(monkeypatch) -> None:
-    """Fail fast and log upstream details when the API host is blocked."""
+def test_scrape_keeps_running_through_http_error(monkeypatch) -> None:
+    """A 403 bot check no longer ends the run: it warns and keeps going."""
     session = game_catalog.GameCatalogScrapeSession(id="blocked-session")
-    browser = FakeBrowser(session, 403, "Attention Required! | Cloudflare")
+    browser = FakeBrowser(session, 403, "Just a moment...")
+    browser.page.stop_after_scrolls = 1
     warnings: list[tuple[str, tuple[object, ...]]] = []
 
     def record_warning(message: str, *args: object) -> None:
@@ -310,14 +311,18 @@ def test_scrape_reports_upstream_cloudflare_block(monkeypatch) -> None:
         game_catalog, "_is_public_http_url", lambda *_args: _allow_public_url()
     )
     monkeypatch.setattr(game_catalog.logger, "warning", record_warning)
-    with pytest.raises(RuntimeError, match="HTTP 403 \\(Cloudflare access block\\)"):
-        asyncio.run(game_catalog.extract_page_text(session))
 
+    titles = asyncio.run(game_catalog.extract_page_text(session))
+
+    assert titles == ["Lucky Star"]
     assert browser.closed
-    assert len(warnings) == 1
-    assert "status=%s" in warnings[0][0]
-    assert 403 in warnings[0][1]
-    assert "Attention Required! | Cloudflare" in warnings[0][1]
+    assert any(403 in args for _message, args in warnings)
+
+
+def test_security_check_titles() -> None:
+    assert game_catalog._is_security_check("Just a moment...")
+    assert game_catalog._is_security_check("Attention Required! | Cloudflare")
+    assert not game_catalog._is_security_check("Stake7 Casino - Slots")
 
 
 async def _allow_public_url() -> bool:
@@ -987,3 +992,15 @@ def test_live_view_wheel_scrolls_page_through_playwright() -> None:
     asyncio.run(run())
 
     assert actions == [("move", 720.0, 225.0), ("wheel", 0, 300)]
+
+
+def test_desktop_screen_fits_browser_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The private desktop is the viewport plus room for Chrome's UI."""
+    from app.services.browser import DESKTOP_LAUNCH_ARGS, desktop_screen_size
+
+    monkeypatch.setenv("CAPTURE_VIEWPORT", "1024x768")
+    monkeypatch.delenv("DESKTOP_BROWSER_UI_HEIGHT", raising=False)
+    assert desktop_screen_size() == (1024, 878)
+    monkeypatch.setenv("DESKTOP_BROWSER_UI_HEIGHT", "90")
+    assert desktop_screen_size() == (1024, 858)
+    assert "--window-position=0,0" in DESKTOP_LAUNCH_ARGS
