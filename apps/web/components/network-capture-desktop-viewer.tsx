@@ -12,27 +12,36 @@ import {
 interface NetworkCaptureDesktopViewerProps {
   sessionId: string;
   onUnavailable: (sessionId: string) => void;
+  /**
+   * Same-origin path the noVNC WebSocket connects to; the session ID is
+   * appended. Next.js rewrites it to the API's desktop relay. Defaults to
+   * network capture; web extraction passes its own path.
+   */
+  desktopPath?: string;
+  /** localStorage key for the user's chosen viewer width. */
+  sizeStorageKey?: string;
 }
 
-const SIZE_STORAGE_KEY = "network-capture-desktop-width";
+const DEFAULT_DESKTOP_PATH = "/network-capture-desktop";
+const DEFAULT_SIZE_STORAGE_KEY = "network-capture-desktop-width";
 const MIN_WIDTH = 320;
 const KEYBOARD_STEP = 40;
 
-function readStoredWidth(): number | null {
+function readStoredWidth(storageKey: string): number | null {
   try {
-    const value = Number(window.localStorage.getItem(SIZE_STORAGE_KEY));
+    const value = Number(window.localStorage.getItem(storageKey));
     return Number.isFinite(value) && value >= MIN_WIDTH ? value : null;
   } catch {
     return null;
   }
 }
 
-function storeWidth(width: number | null) {
+function storeWidth(storageKey: string, width: number | null) {
   try {
     if (width === null) {
-      window.localStorage.removeItem(SIZE_STORAGE_KEY);
+      window.localStorage.removeItem(storageKey);
     } else {
-      window.localStorage.setItem(SIZE_STORAGE_KEY, String(Math.round(width)));
+      window.localStorage.setItem(storageKey, String(Math.round(width)));
     }
   } catch {
     // Storage can be unavailable (private mode, blocked); sizing still works.
@@ -42,6 +51,8 @@ function storeWidth(width: number | null) {
 export function NetworkCaptureDesktopViewer({
   sessionId,
   onUnavailable,
+  desktopPath = DEFAULT_DESKTOP_PATH,
+  sizeStorageKey = DEFAULT_SIZE_STORAGE_KEY,
 }: NetworkCaptureDesktopViewerProps) {
   const frameRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -56,8 +67,8 @@ export function NetworkCaptureDesktopViewer({
 
   // Read the saved size after mount so server and client markup match.
   useEffect(() => {
-    setCustomWidth(readStoredWidth());
-  }, []);
+    setCustomWidth(readStoredWidth(sizeStorageKey));
+  }, [sizeStorageKey]);
 
   useEffect(() => {
     let disposed = false;
@@ -81,7 +92,7 @@ export function NetworkCaptureDesktopViewer({
         }
 
         const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-        const url = `${protocol}//${window.location.host}/network-capture-desktop/${encodeURIComponent(sessionId)}`;
+        const url = `${protocol}//${window.location.host}${desktopPath}/${encodeURIComponent(sessionId)}`;
         remoteDesktop = new RFB(container, url, {
           wsProtocols: ["binary"],
         });
@@ -120,7 +131,7 @@ export function NetworkCaptureDesktopViewer({
       canvasObserver?.disconnect();
       remoteDesktop?.disconnect();
     };
-  }, [onUnavailable, sessionId]);
+  }, [desktopPath, onUnavailable, sessionId]);
 
   /** Clamps a width to the allowed range; full card width means "fit". */
   const normalizeWidth = useCallback((width: number): number | null => {
@@ -134,10 +145,10 @@ export function NetworkCaptureDesktopViewer({
       const next = width === null ? null : normalizeWidth(width);
       setCustomWidth(next);
       if (persist) {
-        storeWidth(next);
+        storeWidth(sizeStorageKey, next);
       }
     },
-    [normalizeWidth],
+    [normalizeWidth, sizeStorageKey],
   );
 
   const currentWidth = () =>
@@ -173,7 +184,10 @@ export function NetworkCaptureDesktopViewer({
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
-    storeWidth(customWidth === null ? null : normalizeWidth(customWidth));
+    storeWidth(
+      sizeStorageKey,
+      customWidth === null ? null : normalizeWidth(customWidth),
+    );
   };
 
   const resizeWithKeyboard = (event: KeyboardEvent<HTMLDivElement>) => {

@@ -1,7 +1,9 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
+import { useCallback, useEffect, useState, useTransition } from "react";
 
+import { LocalBrowserWindowViewer } from "@/components/local-browser-window-viewer";
+import { NetworkCaptureDesktopViewer } from "@/components/network-capture-desktop-viewer";
 import {
   getGameCatalogScrapeAction,
   startGameCatalogScrapeAction,
@@ -36,8 +38,27 @@ export function GameCatalogScraper() {
   const [session, setSession] = useState<GameCatalogScrape | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
+  const [isStopping, startStopping] = useTransition();
   const sessionId = session?.id ?? null;
   const active = session !== null && ACTIVE_STATUSES.has(session.status);
+  // Session whose live view disconnected, so the viewer is not reopened.
+  const [desktopFallbackSessionId, setDesktopFallbackSessionId] = useState<
+    string | null
+  >(null);
+  const showDesktop = Boolean(
+    active &&
+      session?.desktop_available &&
+      desktopFallbackSessionId !== sessionId,
+  );
+  const showLocalWindow = Boolean(
+    active &&
+      !showDesktop &&
+      session?.window_available &&
+      desktopFallbackSessionId !== sessionId,
+  );
+  const markDesktopUnavailable = useCallback((id: string) => {
+    setDesktopFallbackSessionId(id);
+  }, []);
 
   const updateInput = (field: keyof GameCatalogScrapeInput, value: string) => {
     setInput((current) => ({ ...current, [field]: value }));
@@ -85,7 +106,7 @@ export function GameCatalogScraper() {
     if (!sessionId) {
       return;
     }
-    startTransition(async () => {
+    startStopping(async () => {
       const result = await stopGameCatalogScrapeAction(sessionId);
       if (!result.ok) {
         setError(result.error);
@@ -129,19 +150,20 @@ export function GameCatalogScraper() {
           <div className="card-title-group">
             <h2 className="card-title">Extraction settings</h2>
             <p className="card-subtitle">
-              Local Windows uses headed Chrome on this machine; Linux
-              deployment uses the server display (Xvfb).
+              The full Chrome window is mirrored here while a run is active:
+              a private server desktop on Linux, or the Chrome window on
+              this machine when running locally on Windows.
             </p>
           </div>
           <div className="page-actions">
             {active ? (
               <button
-                className="button"
-                disabled={isPending}
+                className="button button-danger"
+                disabled={isPending || isStopping}
                 onClick={stop}
                 type="button"
               >
-                Stop extraction
+                {isStopping ? "Stopping…" : "Stop extraction"}
               </button>
             ) : null}
             <button
@@ -242,16 +264,55 @@ export function GameCatalogScraper() {
                       : session.status}
                 </span>
                 {ACTIVE_STATUSES.has(session.status)
-                  ? `${session.loaded_games} items found so far`
+                  ? `${session.titles.length} values found so far. Keeps searching until you press Stop extraction.`
                   : session.status === "completed"
                     ? `${session.titles.length} values extracted`
                     : session.error ?? "The extraction was stopped."}
               </p>
 
-              {session.status === "completed" && session.titles.length > 0 ? (
+              {showDesktop && sessionId ? (
+                <figure className="capture-screen-browser">
+                  <NetworkCaptureDesktopViewer
+                    desktopPath="/web-extraction-desktop"
+                    key={sessionId}
+                    onUnavailable={markDesktopUnavailable}
+                    sessionId={sessionId}
+                    sizeStorageKey="web-extraction-desktop-width"
+                  />
+                  <figcaption>
+                    Full server browser view. Use Chrome&apos;s window
+                    controls and interact directly with the remote browser;
+                    scrolling here can change what the extraction sees.
+                  </figcaption>
+                </figure>
+              ) : showLocalWindow && sessionId ? (
+                <figure className="capture-screen-browser">
+                  <LocalBrowserWindowViewer
+                    key={sessionId}
+                    onUnavailable={markDesktopUnavailable}
+                    sessionId={sessionId}
+                  />
+                  <figcaption>
+                    Live view of the Chrome window on this machine. Click,
+                    scroll, and type here to use the browser, including its
+                    address bar and window buttons; scrolling can change what
+                    the extraction sees.
+                  </figcaption>
+                </figure>
+              ) : active && desktopFallbackSessionId === sessionId ? (
+                <p className="form-hint" role="status">
+                  The live browser view disconnected. The extraction keeps
+                  running on the server.
+                </p>
+              ) : null}
+
+              {(active || session.status === "completed") &&
+              session.titles.length > 0 ? (
                 <>
                   <div className="catalog-results-header">
-                    <h3 className="card-title">Extracted values</h3>
+                    <h3 className="card-title">
+                      {active ? "Values found so far" : "Extracted values"}
+                    </h3>
                     <button
                       className="button button-sm"
                       onClick={downloadTitles}

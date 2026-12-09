@@ -32,6 +32,14 @@ const nextConfig = {
         destination: `${apiUrl}/network-capture/sessions/:sessionId/desktop`,
       },
       {
+        source: "/web-extraction-desktop/:sessionId",
+        destination: `${apiUrl}/game-catalog/scrapes/:sessionId/desktop`,
+      },
+      {
+        source: "/web-extraction-window/:sessionId",
+        destination: `${apiUrl}/game-catalog/scrapes/:sessionId/window`,
+      },
+      {
         source: "/network-capture-logs/:sessionId",
         destination: `${apiUrl}/network-capture/sessions/:sessionId/archive`,
       },

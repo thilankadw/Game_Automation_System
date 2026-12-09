@@ -80,5 +80,7 @@ class GameCatalogScrapeRead(BaseModel):
     loaded_games: int
     titles: list[str]
     error: str | None
+    desktop_available: bool = False
+    window_available: bool = False
     created_at: datetime
     finished_at: datetime | None

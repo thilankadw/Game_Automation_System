@@ -238,6 +238,10 @@ export interface GameCatalogScrape {
   loaded_games: number;
   titles: string[];
   error: string | null;
+  /** True while the run's full Chrome window can be mirrored over noVNC. */
+  desktop_available: boolean;
+  /** True while a local (Windows) Chrome window is being mirrored. */
+  window_available: boolean;
   created_at: string;
   finished_at: string | null;
 }
@@ -808,12 +812,15 @@ export function getGameCatalogScrape(
 }
 
 /**
- * Stop a catalog scrape and close its server-side browser.
+ * Stop a catalog scrape, keep the values found so far, and close its browser.
+ *
+ * The API lets the run finish its current step (up to 30 s) so the result is
+ * kept, so this waits longer than the default request timeout.
  */
 export function stopGameCatalogScrape(sessionId: string): Promise<void> {
   return request<void>(
     `/game-catalog/scrapes/${encodeURIComponent(sessionId)}`,
-    { method: "DELETE" },
+    { method: "DELETE", signal: AbortSignal.timeout(45000) },
   );
 }
 
