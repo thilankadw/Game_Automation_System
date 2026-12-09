@@ -1591,13 +1591,16 @@ button {
   object-fit: fill;
 }
 
+/* Live game preview: 1.5x the earlier 960px view (1440px), shrinking to fit
+   the card and the screen height, centered in the black area. */
+.network-capture-browser-viewport {
+  width: min(100%, 1440px, calc((100dvh - 140px) * var(--preview-aspect, 16 / 9)));
+  margin: auto;
+}
+
 .network-capture-browser-viewport > img {
   position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 75%;
-  height: 75%;
-  transform: translate(-50%, -50%);
+  inset: 0;
 }
 
 .capture-roi-overlay {

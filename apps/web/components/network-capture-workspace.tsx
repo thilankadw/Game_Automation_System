@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   useTransition,
+  type CSSProperties,
   type KeyboardEvent,
   type MouseEvent,
 } from "react";
@@ -1223,9 +1224,12 @@ export function NetworkCaptureWorkspace({
                   onKeyDown={forwardKey}
                   ref={previewViewportRef}
                   role="application"
-                  style={{
-                    aspectRatio: `${captureConfig.width} / ${captureConfig.height}`,
-                  }}
+                  style={
+                    {
+                      aspectRatio: `${captureConfig.width} / ${captureConfig.height}`,
+                      "--preview-aspect": `${captureConfig.width} / ${captureConfig.height}`,
+                    } as CSSProperties
+                  }
                   tabIndex={0}
                 >
                   {previewUrl ? (
