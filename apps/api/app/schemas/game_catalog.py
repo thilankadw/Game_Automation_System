@@ -37,6 +37,18 @@ class GameCatalogScrapeCreate(BaseModel):
         default=DEFAULT_TITLE_SELECTOR, min_length=1, max_length=500
     )
     auto_scroll: bool = True
+    # Click a "Load more" button when the list stops growing.
+    load_more: bool = True
+    # CSS selector of that button; empty recognizes common labels instead.
+    load_more_selector: str | None = Field(default=None, max_length=500)
+
+    @field_validator("load_more_selector")
+    @classmethod
+    def _optional_selector(cls, value: str | None) -> str | None:
+        """Treat a blank load-more selector as "detect automatically"."""
+        if value is None:
+            return None
+        return value.strip() or None
 
     @field_validator("url")
     @classmethod
@@ -68,11 +80,12 @@ class GameCatalogScrapeCreate(BaseModel):
 
 
 class GameCatalogScrapeAutoScrollUpdate(BaseModel):
-    """Turn automatic scrolling on or off for a running extraction."""
+    """Turn automatic scrolling or "Load more" clicks on or off while running."""
 
     model_config = ConfigDict(extra="forbid")
 
-    auto_scroll: bool
+    auto_scroll: bool | None = None
+    load_more: bool | None = None
 
 
 class GameCatalogScrapeSummary(BaseModel):
@@ -96,6 +109,8 @@ class GameCatalogScrapeSummary(BaseModel):
     warning: str | None = None
     notice: str | None = None
     auto_scroll: bool = True
+    load_more: bool = True
+    load_more_selector: str | None = None
     desktop_available: bool = False
     window_available: bool = False
     created_at: datetime

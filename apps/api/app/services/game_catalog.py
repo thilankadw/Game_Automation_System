@@ -58,14 +58,61 @@ MANUAL_POLL_MS = 1_000
 NEW_ITEMS_AFTER_CLICK_MS = 2_500
 STOP_GRACE_SECONDS = 30
 # Same ceiling as network capture: each run is its own process and browser.
-MAX_ACTIVE_EXTRACTIONS = 50
+_MAX_EXTRACTIONS_CEILING = 50
+
+
+def _max_active_extractions() -> int:
+    """Parallel-run limit; ``MAX_ACTIVE_EXTRACTIONS`` lowers it on small hosts.
+
+    Each run is a full Chrome (0.5-1.5 GB with software rendering), so a
+    server that cannot hold 50 should cap runs instead of having the kernel
+    kill Chrome mid-run.
+    """
+    raw = os.getenv("MAX_ACTIVE_EXTRACTIONS", "").strip()
+    try:
+        value = int(raw) if raw else _MAX_EXTRACTIONS_CEILING
+    except ValueError:
+        value = _MAX_EXTRACTIONS_CEILING
+    return max(1, min(value, _MAX_EXTRACTIONS_CEILING))
+
+
+MAX_ACTIVE_EXTRACTIONS = _max_active_extractions()
+# Resource types extraction never needs; skipping them saves memory.
+_SKIPPED_RESOURCE_TYPES = frozenset({"image", "media", "font"})
 MAX_STORED_EXTRACTIONS = 200
 WORKER_UPDATE_SECONDS = 1.0
 # Clicks a visible "More games" / "Show more" / "Load more" style button.
 # Many catalogs only load the next page on click (or only switch to infinite
 # scroll after the first click). Links are only clicked when they do not
 # navigate away, so the run stays on the configured page.
-LOAD_MORE_SCRIPT = r"""({containerSelector}) => {
+LOAD_MORE_SCRIPT = r"""({containerSelector, buttonSelector, scrollIntoView}) => {
+    const usable = (element) => {
+        if (element.disabled || element.getAttribute("aria-disabled") === "true") {
+            return false;
+        }
+        const box = element.getBoundingClientRect();
+        return box.width > 0 && box.height > 0;
+    };
+    const press = (button) => {
+        const label = (button.innerText || button.textContent || "").trim()
+            || button.getAttribute("aria-label") || buttonSelector || "button";
+        if (scrollIntoView) {
+            button.scrollIntoView({ block: "center" });
+        }
+        button.click();
+        return label;
+    };
+    // The operator's own selector wins: click the first usable match.
+    if (buttonSelector) {
+        let matches;
+        try {
+            matches = [...document.querySelectorAll(buttonSelector)];
+        } catch (error) {
+            return null;
+        }
+        const button = matches.find(usable);
+        return button ? press(button) : null;
+    }
     // Only consider buttons that come after the item list, so sidebar or
     // menu toggles ("Show more" categories) are never clicked.
     const containers = [...document.querySelectorAll(containerSelector)];
@@ -87,27 +134,19 @@ LOAD_MORE_SCRIPT = r"""({containerSelector}) => {
         if (!text || text.length > 40 || !pattern.test(text)) {
             return false;
         }
-        if (element.disabled || element.getAttribute("aria-disabled") === "true") {
-            return false;
-        }
         if (element.tagName === "A") {
             const href = element.getAttribute("href");
             if (href && href !== "#" && !href.startsWith("javascript:")) {
                 return false;
             }
         }
-        const box = element.getBoundingClientRect();
-        return box.width > 0 && box.height > 0;
+        return usable(element);
     });
     if (candidates.length === 0) {
         return null;
     }
     // Document order: the first match after the list is its own button.
-    const button = candidates[0];
-    const label = (button.innerText || button.textContent || "").trim();
-    button.scrollIntoView({ block: "center" });
-    button.click();
-    return label;
+    return press(candidates[0]);
 }"""
 COLLECT_TITLES_SCRIPT = """({containerSelector, itemSelector, titleSelector}) => {
     const values = [];
@@ -247,6 +286,13 @@ class GameCatalogScrapeSession:
     # When off, the run only collects values; the operator scrolls the live
     # browser view. Toggled at any time while the run is active.
     auto_scroll: bool = True
+    # Click a "Load more" button when the list stops growing. Uses
+    # ``load_more_selector`` when set, otherwise recognizes common labels.
+    load_more: bool = True
+    load_more_selector: str | None = None
+    # How the run's browser went away, if it did: "page_closed",
+    # "page_crashed", or "browser_exited". Used to explain the failure.
+    browser_lost: str | None = field(default=None, repr=False)
     # Wheel scrolls from the live view, as (fx, fy, delta_x, delta_y) with fx
     # and fy in 0-1 over the page; replayed inside the page by the run.
     wheel_events: queue.SimpleQueue[tuple[float, float, float, float]] = field(
@@ -321,12 +367,18 @@ class GameCatalogScrapeManager:
         game_item: str = DEFAULT_GAME_ITEM,
         title_selector: str = DEFAULT_TITLE_SELECTOR,
         auto_scroll: bool = True,
+        load_more: bool = True,
+        load_more_selector: str | None = None,
     ) -> GameCatalogScrapeSession:
         """Start an extraction alongside any that are already running.
 
         Args:
             auto_scroll: Scroll the page automatically to load more items.
-                Can be changed later with :meth:`set_auto_scroll`.
+                Can be changed later with :meth:`set_options`.
+            load_more: Click a "Load more" button when the list stops
+                growing. Can be changed later with :meth:`set_options`.
+            load_more_selector: CSS selector of that button; ``None``
+                recognizes common "Load more" / "Show more" labels.
 
         Returns:
             The newly created extraction session.
@@ -344,7 +396,8 @@ class GameCatalogScrapeManager:
                 status_code=status.HTTP_409_CONFLICT,
                 detail=(
                     f"At most {MAX_ACTIVE_EXTRACTIONS} web extractions can "
-                    "run at once."
+                    "run at once on this server. Stop one, or raise "
+                    "MAX_ACTIVE_EXTRACTIONS if the server has memory to spare."
                 ),
             )
 
@@ -355,6 +408,8 @@ class GameCatalogScrapeManager:
             game_item=game_item,
             title_selector=title_selector,
             auto_scroll=auto_scroll,
+            load_more=load_more,
+            load_more_selector=load_more_selector,
         )
         self._sessions[session.id] = session
         self._prune_sessions()
@@ -415,12 +470,23 @@ class GameCatalogScrapeManager:
     def set_auto_scroll(
         self, session_id: str, enabled: bool
     ) -> GameCatalogScrapeSession:
-        """Turn automatic scrolling on or off for an active extraction.
+        """Turn automatic scrolling on or off for an active extraction."""
+        return self.set_options(session_id, auto_scroll=enabled)
+
+    def set_options(
+        self,
+        session_id: str,
+        *,
+        auto_scroll: bool | None = None,
+        load_more: bool | None = None,
+    ) -> GameCatalogScrapeSession:
+        """Change automatic scrolling or "Load more" clicks while a run is active.
 
         Args:
             session_id: Session ID returned by :meth:`start`.
-            enabled: ``True`` to scroll automatically, ``False`` to only
+            auto_scroll: ``True`` to scroll automatically, ``False`` to only
                 collect values while the operator scrolls the live view.
+            load_more: Whether to click the "Load more" button.
 
         Raises:
             HTTPException: 404 for an unknown run, 409 when it is not active.
@@ -431,13 +497,20 @@ class GameCatalogScrapeManager:
                 status_code=status.HTTP_409_CONFLICT,
                 detail="The web extraction is not running.",
             )
-        session.auto_scroll = enabled
+        if auto_scroll is not None:
+            session.auto_scroll = auto_scroll
+        if load_more is not None:
+            session.load_more = load_more
         worker = self._workers.get(session_id)
         if worker is not None:
             try:
                 with worker.send_lock:
                     worker.connection.send(
-                        {"type": "auto_scroll", "enabled": enabled}
+                        {
+                            "type": "options",
+                            "auto_scroll": session.auto_scroll,
+                            "load_more": session.load_more,
+                        }
                     )
             except (BrokenPipeError, EOFError, OSError, ValueError) as exc:
                 raise HTTPException(
@@ -445,9 +518,10 @@ class GameCatalogScrapeManager:
                     detail="The extraction worker is no longer available.",
                 ) from exc
         logger.info(
-            "Web extraction %s automatic scrolling %s",
+            "Web extraction %s options: auto_scroll=%s load_more=%s",
             session_id,
-            "enabled" if enabled else "disabled",
+            session.auto_scroll,
+            session.load_more,
         )
         return session
 
@@ -575,6 +649,8 @@ class GameCatalogScrapeManager:
                 session.title_selector,
                 session.auto_scroll,
                 child_connection,
+                session.load_more,
+                session.load_more_selector,
             ),
             name=f"web-extraction-{session.id[:8]}",
         )
@@ -683,11 +759,56 @@ class GameCatalogScrapeManager:
             logger.info("Web extraction %s cancelled", session.id)
             raise
         except Exception as exc:
-            logger.exception("Web extraction %s failed", session.id)
             session.status = "failed"
-            session.error = str(exc) or "The web extraction failed."
+            lost = _browser_loss_message(session, exc)
+            if lost is not None:
+                logger.warning("Web extraction %s ended: %s", session.id, lost)
+                session.error = lost
+            else:
+                logger.exception("Web extraction %s failed", session.id)
+                session.error = str(exc) or "The web extraction failed."
         finally:
             session.finished_at = datetime.now(UTC)
+
+
+_CLOSED_MARKERS = ("has been closed", "target crashed", "browser has disconnected")
+
+
+def _browser_loss_message(
+    session: GameCatalogScrapeSession, exc: BaseException
+) -> str | None:
+    """Explain a run that failed because its Chrome page or browser went away.
+
+    Returns:
+        A plain message for the operator, or ``None`` for other failures.
+    """
+    text = str(exc).lower()
+    if session.browser_lost is None and not any(
+        marker in text for marker in _CLOSED_MARKERS
+    ):
+        return None
+    kept = (
+        f" The {len(session.titles)} values found before that are kept."
+        if session.titles
+        else ""
+    )
+    if session.browser_lost == "page_crashed":
+        cause = (
+            "The page crashed in Chrome, usually because the server ran out "
+            "of memory. Run fewer extractions at once or add memory."
+        )
+    elif session.browser_lost == "page_closed":
+        cause = (
+            "The browser tab or window was closed (for example with its close "
+            "button in the live view)."
+        )
+    else:
+        cause = (
+            "Chrome closed unexpectedly, most often because the server ran "
+            "out of memory and stopped it. Run fewer extractions at once, set "
+            "MAX_ACTIVE_EXTRACTIONS lower, or add memory."
+        )
+    return cause + kept
 
 
 def _worker_update(
@@ -704,6 +825,7 @@ def _worker_update(
         "notice": session.notice,
         "games_container": session.games_container,
         "auto_scroll": session.auto_scroll,
+        "load_more": session.load_more,
         "desktop_port": session.desktop_port,
         "window_handle": session.window_handle,
         "finished_at": session.finished_at,
@@ -722,6 +844,7 @@ def _apply_worker_update(
     session.notice = message["notice"]
     session.games_container = message["games_container"]
     session.auto_scroll = message["auto_scroll"]
+    session.load_more = message.get("load_more", session.load_more)
     session.desktop_port = message["desktop_port"]
     session.window_handle = message["window_handle"]
     if message["finished_at"] is not None:
@@ -736,6 +859,8 @@ def _extraction_worker(
     title_selector: str,
     auto_scroll: bool,
     connection: Connection,
+    load_more: bool = True,
+    load_more_selector: str | None = None,
 ) -> None:
     """Run one extraction in its own Python process.
 
@@ -754,6 +879,8 @@ def _extraction_worker(
         game_item=game_item,
         title_selector=title_selector,
         auto_scroll=auto_scroll,
+        load_more=load_more,
+        load_more_selector=load_more_selector,
     )
     send_lock = threading.Lock()
     sent_values = 0
@@ -779,6 +906,9 @@ def _extraction_worker(
                     break
                 if message.get("type") == "auto_scroll":
                     session.auto_scroll = bool(message.get("enabled"))
+                if message.get("type") == "options":
+                    session.auto_scroll = bool(message.get("auto_scroll"))
+                    session.load_more = bool(message.get("load_more"))
                 if message.get("type") == "wheel":
                     fx, fy, delta_x, delta_y = message["event"]
                     session.wheel_events.put(
@@ -1057,6 +1187,33 @@ async def _collect_titles(
     return added
 
 
+async def _click_load_more(
+    page: Page, session: GameCatalogScrapeSession, *, scroll_into_view: bool
+) -> bool:
+    """Click the run's "Load more" button if one is on the page.
+
+    Returns:
+        Whether a button was clicked.
+    """
+    try:
+        clicked = await page.evaluate(
+            LOAD_MORE_SCRIPT,
+            {
+                "containerSelector": session.games_container,
+                "buttonSelector": session.load_more_selector,
+                "scrollIntoView": scroll_into_view,
+            },
+        )
+    except PlaywrightError as exc:
+        logger.info("Extraction %s: load-more click failed: %s", session.id, exc)
+        return False
+    if clicked:
+        logger.info(
+            "Extraction %s: clicked %r to load more items", session.id, clicked
+        )
+    return bool(clicked)
+
+
 async def _wait_unless_stopped(
     page: Page, session: GameCatalogScrapeSession, timeout_ms: int
 ) -> None:
@@ -1145,6 +1302,15 @@ async def _extract_with_browser(
             service_workers="block",
         )
         page = await context.new_page()
+
+        def note_loss(reason: str) -> None:
+            # Keep the most telling cause: a crash or exit beats a close.
+            if session.browser_lost in {None, "page_closed"}:
+                session.browser_lost = reason
+
+        page.on("crash", lambda _page: note_loss("page_crashed"))
+        page.on("close", lambda _page: note_loss("page_closed"))
+        browser.on("disconnected", lambda _browser: note_loss("browser_exited"))
         wheel_forwarder = asyncio.create_task(
             _forward_wheel_events(page, session, width, height)
         )
@@ -1229,6 +1395,9 @@ async def _extract_with_browser(
                         len(session.titles),
                         new_values,
                     )
+                elif session.load_more:
+                    # Press "Load more" without moving the operator's view.
+                    await _click_load_more(page, session, scroll_into_view=False)
                 idle_rounds = 0
                 await _wait_unless_stopped(page, session, MANUAL_POLL_MS)
                 continue
@@ -1310,16 +1479,9 @@ async def _extract_with_browser(
                         timeout=NEW_GAMES_TIMEOUT_MS,
                     )
                 except PlaywrightTimeoutError:
-                    clicked = await page.evaluate(
-                        LOAD_MORE_SCRIPT,
-                        {"containerSelector": session.games_container},
-                    )
-                    if clicked:
-                        logger.info(
-                            "Extraction %s: clicked %r to load more items",
-                            session.id,
-                            clicked,
-                        )
+                    if session.load_more and await _click_load_more(
+                        page, session, scroll_into_view=True
+                    ):
                         await page.wait_for_timeout(NEW_ITEMS_AFTER_CLICK_MS)
                 current_count = await games.count()
 
@@ -1380,8 +1542,8 @@ manager = GameCatalogScrapeManager()
 async def _guard_request(
     route: Route, public_hosts: dict[str, bool]
 ) -> None:
-    """Block private-network requests and skip image downloads."""
-    if route.request.resource_type == "image":
+    """Block private-network requests and skip images, video and fonts."""
+    if route.request.resource_type in _SKIPPED_RESOURCE_TYPES:
         await route.abort()
         return
     if await _is_public_http_url(route.request.url, public_hosts):

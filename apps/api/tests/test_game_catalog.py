@@ -89,6 +89,10 @@ class FakeResponse:
 class FakePage:
     """Mimic the browser page and its fixed catalog content."""
 
+    def on(self, event: str, handler: object) -> None:
+        self.handlers = getattr(self, "handlers", {})
+        self.handlers[event] = handler
+
     def __init__(
         self,
         session: game_catalog.GameCatalogScrapeSession,
@@ -107,6 +111,7 @@ class FakePage:
         self.stop_after_scrolls = len(self.bottom_sequence)
         self.values = ["Lucky Star"]
         self.load_more_clicks = 0
+        self.load_more_args: list[dict[str, object]] = []
 
     def locator(self, selector: str) -> FakeContainer:
         assert selector == self.session.games_container
@@ -145,7 +150,9 @@ class FakePage:
         self, expression: str, arg: dict[str, object] | None = None
     ) -> dict[str, bool | str] | list[str] | None:
         if expression == game_catalog.LOAD_MORE_SCRIPT:
-            assert arg == {"containerSelector": self.session.games_container}
+            assert arg["containerSelector"] == self.session.games_container
+            assert arg["buttonSelector"] == self.session.load_more_selector
+            self.load_more_args.append(arg)
             self.load_more_clicks += 1
             return None
         if expression == game_catalog.COLLECT_TITLES_SCRIPT:
@@ -193,6 +200,10 @@ class FakeContext:
 
 class FakeBrowser:
     """Provide a context and record browser cleanup."""
+
+    def on(self, event: str, handler: object) -> None:
+        self.handlers = getattr(self, "handlers", {})
+        self.handlers[event] = handler
 
     def __init__(
         self,
@@ -412,7 +423,7 @@ def test_catalog_scrape_routes_return_and_poll_session(
 
     assert started.status_code == 202
     assert started.json()["status"] == "completed"
-    assert started_config == {**input_data, "auto_scroll": True}
+    assert started_config == {**input_data, "auto_scroll": True, "load_more": True, "load_more_selector": None}
     assert started.json()["url"] == input_data["url"]
     assert started.json()["title_selector"] == input_data["title_selector"]
     assert polled.status_code == 200
@@ -441,6 +452,8 @@ def test_catalog_scrape_keeps_default_configuration_for_empty_request(
         "game_item": game_catalog.DEFAULT_GAME_ITEM,
         "title_selector": game_catalog.DEFAULT_TITLE_SELECTOR,
         "auto_scroll": True,
+        "load_more": True,
+        "load_more_selector": None,
     }
 
 
@@ -725,7 +738,7 @@ def test_manager_limits_parallel_extractions_to_fifty(monkeypatch) -> None:
             manager.start()
         assert error.value.status_code == 409
         await asyncio.sleep(0.05)
-        assert len(manager.list_sessions()) == 50
+        assert len(manager.list_sessions()) == game_catalog.MAX_ACTIVE_EXTRACTIONS
         await manager.stop(sessions[0].id)
         # A finished run frees a slot.
         sessions.append(manager.start(url="https://example.test/extra"))
@@ -1004,3 +1017,62 @@ def test_desktop_screen_fits_browser_window(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setenv("DESKTOP_BROWSER_UI_HEIGHT", "90")
     assert desktop_screen_size() == (1024, 858)
     assert "--window-position=0,0" in DESKTOP_LAUNCH_ARGS
+
+
+def test_load_more_uses_custom_selector_and_can_be_disabled() -> None:
+    """The run clicks the configured button, and never when switched off."""
+    session = game_catalog.GameCatalogScrapeSession(
+        id="more", load_more_selector="button.js-more"
+    )
+    page = FakePage(session, 200, "Catalog", [True])
+
+    assert not asyncio.run(
+        game_catalog._click_load_more(page, session, scroll_into_view=False)
+    )
+    assert page.load_more_args == [
+        {
+            "containerSelector": session.games_container,
+            "buttonSelector": "button.js-more",
+            "scrollIntoView": False,
+        }
+    ]
+
+
+def test_load_more_option_can_change_while_running() -> None:
+    session = game_catalog.GameCatalogScrapeSession(id="opts", status="running")
+    manager = game_catalog.GameCatalogScrapeManager(use_worker_processes=False)
+    manager._sessions = {"opts": session}
+
+    manager.set_options("opts", load_more=False)
+    assert session.load_more is False
+    assert session.auto_scroll is True
+    manager.set_options("opts", auto_scroll=False)
+    assert session.load_more is False
+    assert session.auto_scroll is False
+
+
+def test_browser_loss_is_explained_and_values_kept() -> None:
+    """A dead Chrome gives a plain reason instead of a Playwright error."""
+    closed = RuntimeError("Page.evaluate: Target page, context or browser has been closed")
+    session = game_catalog.GameCatalogScrapeSession(id="lost", titles=["A", "B"])
+
+    session.browser_lost = "browser_exited"
+    message = game_catalog._browser_loss_message(session, closed)
+    assert message is not None
+    assert "out of memory" in message
+    assert "2 values" in message
+
+    session.browser_lost = "page_closed"
+    assert "closed" in game_catalog._browser_loss_message(session, closed)
+
+    other = game_catalog.GameCatalogScrapeSession(id="other")
+    assert game_catalog._browser_loss_message(other, ValueError("bad selector")) is None
+
+
+def test_max_active_extractions_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MAX_ACTIVE_EXTRACTIONS", "5")
+    assert game_catalog._max_active_extractions() == 5
+    monkeypatch.setenv("MAX_ACTIVE_EXTRACTIONS", "500")
+    assert game_catalog._max_active_extractions() == 50
+    monkeypatch.setenv("MAX_ACTIVE_EXTRACTIONS", "nope")
+    assert game_catalog._max_active_extractions() == 50

@@ -39,7 +39,8 @@ import {
   deleteStoredScreenshotSession,
   getGameCatalogScrape,
   getGameCatalogScrapes,
-  setGameCatalogScrapeAutoScroll,
+  setGameCatalogScrapeOptions,
+  type GameCatalogScrapeOptions,
   getOcrRun,
   getOcrRuns,
   getNetworkCaptureSession,
@@ -662,13 +663,13 @@ export async function getGameCatalogScrapesAction(): Promise<GameCatalogScrapeLi
   }
 }
 
-/** Turn automatic scrolling on or off for a running extraction. */
-export async function setGameCatalogScrapeAutoScrollAction(
+/** Turn automatic scrolling or "Load more" clicks on or off while running. */
+export async function setGameCatalogScrapeOptionsAction(
   sessionId: string,
-  autoScroll: boolean,
+  options: GameCatalogScrapeOptions,
 ): Promise<ActionResult> {
   try {
-    await setGameCatalogScrapeAutoScroll(sessionId, autoScroll);
+    await setGameCatalogScrapeOptions(sessionId, options);
     return { ok: true };
   } catch (error) {
     return { ok: false, error: errorMessage(error) };

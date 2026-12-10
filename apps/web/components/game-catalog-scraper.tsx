@@ -7,7 +7,7 @@ import { NetworkCaptureDesktopViewer } from "@/components/network-capture-deskto
 import {
   getGameCatalogScrapeAction,
   getGameCatalogScrapesAction,
-  setGameCatalogScrapeAutoScrollAction,
+  setGameCatalogScrapeOptionsAction,
   startGameCatalogScrapeAction,
   stopGameCatalogScrapeAction,
 } from "@/lib/actions";
@@ -26,6 +26,8 @@ const DEFAULT_INPUT: GameCatalogScrapeInput = {
     "div.gameItemJs.group.relative.flex.h-full.cursor-pointer.flex-col.gap-1",
   title_selector: "p",
   auto_scroll: true,
+  load_more: true,
+  load_more_selector: "",
 };
 
 const INPUT_ID = "web-extraction-form";
@@ -176,23 +178,23 @@ export function GameCatalogScraper() {
   }, [selectedId]);
 
   const updateInput = (
-    field: Exclude<keyof GameCatalogScrapeInput, "auto_scroll">,
+    field: Exclude<keyof GameCatalogScrapeInput, "auto_scroll" | "load_more">,
     value: string,
   ) => {
     setInput((current) => ({ ...current, [field]: value }));
   };
 
-  const [togglingScroll, setTogglingScroll] = useState(false);
-  const toggleAutoScroll = async (session: GameCatalogScrape) => {
-    const enabled = !session.auto_scroll;
-    setTogglingScroll(true);
+  const [togglingOption, setTogglingOption] = useState(false);
+  const toggleOption = async (
+    session: GameCatalogScrape,
+    option: "auto_scroll" | "load_more",
+  ) => {
+    const change = { [option]: !session[option] };
+    setTogglingOption(true);
     // Show the new state right away; the next poll confirms it.
-    setSelected({ ...session, auto_scroll: enabled });
-    const result = await setGameCatalogScrapeAutoScrollAction(
-      session.id,
-      enabled,
-    );
-    setTogglingScroll(false);
+    setSelected({ ...session, ...change });
+    const result = await setGameCatalogScrapeOptionsAction(session.id, change);
+    setTogglingOption(false);
     if (!result.ok) {
       setSelected({ ...session });
       setError(result.error);
@@ -200,7 +202,7 @@ export function GameCatalogScraper() {
     }
     setSessions((current) =>
       current.map((item) =>
-        item.id === session.id ? { ...item, auto_scroll: enabled } : item,
+        item.id === session.id ? { ...item, ...change } : item,
       ),
     );
   };
@@ -391,6 +393,22 @@ export function GameCatalogScraper() {
                   value={input.title_selector}
                 />
               </div>
+              <div className="form-field">
+                <label className="form-label" htmlFor="load-more-selector">
+                  Load more button CSS selector (optional)
+                </label>
+                <input
+                  className="input"
+                  disabled={isPending || !input.load_more}
+                  id="load-more-selector"
+                  maxLength={500}
+                  onChange={(event) =>
+                    updateInput("load_more_selector", event.target.value)
+                  }
+                  placeholder="Detect “Load more” / “Show more” automatically"
+                  value={input.load_more_selector}
+                />
+              </div>
             </div>
             <label className="ocr-toggle-cell">
               <input
@@ -407,6 +425,23 @@ export function GameCatalogScraper() {
               <span>
                 Automatic scrolling (turn off to scroll the live browser
                 yourself; can be changed while a run is active)
+              </span>
+            </label>
+            <label className="ocr-toggle-cell">
+              <input
+                checked={input.load_more}
+                disabled={isPending}
+                onChange={(event) =>
+                  setInput((current) => ({
+                    ...current,
+                    load_more: event.target.checked,
+                  }))
+                }
+                type="checkbox"
+              />
+              <span>
+                Click the load more button when no new items appear (can be
+                changed while a run is active)
               </span>
             </label>
             <p className="form-hint">
@@ -558,8 +593,8 @@ export function GameCatalogScraper() {
                     aria-checked={selected.auto_scroll}
                     aria-label="Automatic scrolling"
                     className="toggle"
-                    disabled={togglingScroll}
-                    onClick={() => void toggleAutoScroll(selected)}
+                    disabled={togglingOption}
+                    onClick={() => void toggleOption(selected, "auto_scroll")}
                     role="switch"
                     type="button"
                   >
@@ -568,6 +603,29 @@ export function GameCatalogScraper() {
                   <span>
                     Auto-scroll {selected.auto_scroll ? "on" : "off"}
                   </span>
+                </div>
+              ) : null}
+              {selectedActive ? (
+                <div
+                  className="ocr-toggle-cell"
+                  title={
+                    selected.load_more_selector
+                      ? `Button: ${selected.load_more_selector}`
+                      : "Detects “Load more” / “Show more” buttons"
+                  }
+                >
+                  <button
+                    aria-checked={selected.load_more}
+                    aria-label="Click load more button"
+                    className="toggle"
+                    disabled={togglingOption}
+                    onClick={() => void toggleOption(selected, "load_more")}
+                    role="switch"
+                    type="button"
+                  >
+                    <span className="toggle-thumb" />
+                  </button>
+                  <span>Load more {selected.load_more ? "on" : "off"}</span>
                 </div>
               ) : null}
               {selected.titles.length > 0 ? (

@@ -245,6 +245,10 @@ export interface GameCatalogScrapeSummary {
   notice: string | null;
   /** Whether the run scrolls the page itself; can change while it runs. */
   auto_scroll: boolean;
+  /** Whether the run clicks a "Load more" button; can change while it runs. */
+  load_more: boolean;
+  /** CSS selector of that button, or null to detect common labels. */
+  load_more_selector: string | null;
   /** True while the run's full Chrome window can be mirrored over noVNC. */
   desktop_available: boolean;
   /** True while a local (Windows) Chrome window is being mirrored. */
@@ -266,6 +270,10 @@ export interface GameCatalogScrapeInput {
   title_selector: string;
   /** Scroll the page automatically; off means the operator scrolls. */
   auto_scroll: boolean;
+  /** Click a "Load more" button when the list stops growing. */
+  load_more: boolean;
+  /** CSS selector of that button; empty detects common labels. */
+  load_more_selector: string;
 }
 
 /** Input event forwarded to the server-side capture browser. */
@@ -833,16 +841,23 @@ export function getGameCatalogScrape(
   );
 }
 
+/** Options that can change while an extraction runs. */
+export interface GameCatalogScrapeOptions {
+  auto_scroll?: boolean;
+  load_more?: boolean;
+}
+
 /**
- * Turn automatic scrolling on or off for a running extraction.
+ * Turn automatic scrolling or "Load more" clicks on or off for a running
+ * extraction.
  */
-export function setGameCatalogScrapeAutoScroll(
+export function setGameCatalogScrapeOptions(
   sessionId: string,
-  autoScroll: boolean,
+  options: GameCatalogScrapeOptions,
 ): Promise<GameCatalogScrapeSummary> {
   return request<GameCatalogScrapeSummary>(
     `/game-catalog/scrapes/${encodeURIComponent(sessionId)}`,
-    { method: "PATCH", body: JSON.stringify({ auto_scroll: autoScroll }) },
+    { method: "PATCH", body: JSON.stringify(options) },
   );
 }
 

@@ -45,6 +45,8 @@ async def start_game_catalog_scrape(
             game_item=config.game_item,
             title_selector=config.title_selector,
             auto_scroll=config.auto_scroll,
+            load_more=config.load_more,
+            load_more_selector=config.load_more_selector,
         )
     )
 
@@ -76,13 +78,17 @@ async def get_game_catalog_scrape(
 async def update_game_catalog_scrape(
     session_id: str, payload: GameCatalogScrapeAutoScrollUpdate
 ) -> GameCatalogScrapeSummary:
-    """Turn automatic scrolling on or off while an extraction runs.
+    """Turn automatic scrolling or "Load more" clicks on or off while running.
 
     With it off, the run keeps collecting values that the operator reveals
     by scrolling the live browser view.
     """
     return GameCatalogScrapeSummary.model_validate(
-        manager.set_auto_scroll(session_id, payload.auto_scroll)
+        manager.set_options(
+            session_id,
+            auto_scroll=payload.auto_scroll,
+            load_more=payload.load_more,
+        )
     )
 
 
